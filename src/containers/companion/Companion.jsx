@@ -973,7 +973,7 @@ class Companion extends Component {
                 playing={this.state.isPlaying}
                 onPlay={this.handlePlayerPlay}
                 onPause={this.handlePlayerPause}
-                progressInterval={10} // Update every 10ms
+                progressInterval={50}
                 onProgress={(p) => {
                   this.tick(p["playedSeconds"]);
                 }}
