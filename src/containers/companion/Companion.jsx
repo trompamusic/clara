@@ -7,6 +7,7 @@ import ClaraScore from "../../score/ClaraScore";
 import PageControls from "../../score/PageControls";
 import { ScoreRenderer } from "../../score/ScoreRenderer";
 import { loadPerformanceGraph } from "./loadPerformanceGraph";
+import PageLoading from "./PageLoading";
 
 import FeatureVis from "./FeatureVis";
 import { MidiPlayer } from "./MidiPlayer";
@@ -602,21 +603,14 @@ export class Companion extends Component {
   };
 
   render() {
-    if (this.state.load.status === "error") {
-      return (
-        <div id="wrapper" role="alert">
-          Could not load score and performances.
-        </div>
-      );
-    }
     if (
-      ["traversing", "processing", "downloadingScore"].includes(
+      ["traversing", "processing", "downloadingScore", "error"].includes(
         this.state.load.status,
       )
     ) {
       return (
-        <div id="wrapper" role="status">
-          Loading, please wait
+        <div id="wrapper">
+          <PageLoading load={this.state.load} />
         </div>
       );
     } else {
@@ -693,7 +687,7 @@ export class Companion extends Component {
       return (
         <div id="wrapper" className="position-relative">
           {this.state.load.status !== "ready" && (
-            <div role="status">Loading, please wait</div>
+            <PageLoading load={this.state.load} />
           )}
           <div
             aria-hidden={this.state.load.status !== "ready" || undefined}
