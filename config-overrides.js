@@ -44,7 +44,8 @@ module.exports = function override(config, env) {
       return false;
     },
   ];
-  // https://github.com/axios/axios/issues/6571
+
+  // @ldo/solid-react imports react/jsx-runtime without a file extension.
   config.module.rules.push({
     test: /\.m?js/,
     resolve: { fullySpecified: false },

@@ -6,7 +6,7 @@ import {
   useState,
 } from "react";
 import { MessageEvent } from "webmidi";
-import Api from "../../util/api";
+import { useClaraApi } from "../../util/useClaraApi";
 import { createPerformanceLabel } from "../../util/date";
 import { encodeMidi, eventsToMidi, midiStringToBlob } from "../../util/midi";
 import {
@@ -60,6 +60,7 @@ export default function useRecorder(
   deviceId: string | null,
   navigate: (url: string) => void,
 ) {
+  const api = useClaraApi();
   // Perform keys the recorder by this same user/score pair. Storage is read
   // once on entry; a failed write never changes the in-memory workflow.
   const storageKey = `at.ac.mdw.trompa-midiPerformance-${webId}-${score}`;
@@ -186,8 +187,7 @@ export default function useRecorder(
           draft.kind === "take" ? new Date(draft.take.recordedAt) : undefined,
         );
       try {
-        const result = await Api.alignMidi(
-          webId,
+        const result = await api.alignMidi(
           score,
           payload,
           label,
@@ -216,7 +216,7 @@ export default function useRecorder(
         );
       }
     },
-    [webId, score, storageKey, navigate, transition],
+    [api, score, storageKey, navigate, transition],
   );
 
   const submitTake = useCallback(() => {

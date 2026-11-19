@@ -1,32 +1,43 @@
-import axios, { AxiosInstance } from "axios";
-import { createPerformanceLabel } from "./date";
+import { FetchLike } from "./rateLimiter";
 
-class Api {
-  private client: AxiosInstance;
-  constructor() {
-    this.client = axios.create({
-      baseURL: process.env.REACT_APP_API_URL,
-      timeout: 5000,
-    });
-  }
+export class Api {
+  constructor(private readonly authFetch?: FetchLike) {}
 
-  swrQuery = (query: string) => {
-    return this.client.get(query).then((result) => {
-      return result.data;
-    });
+  request = async (
+    path: string,
+    init?: RequestInit,
+    fetchFn = this.authFetch,
+  ) => {
+    if (!fetchFn) throw new Error("Sign in before using the Clara API");
+    const base = process.env.REACT_APP_API_URL || window.location.origin;
+    const url = new URL(base.replace(/\/$/, "") + path, window.location.origin);
+    const controller = new AbortController();
+    const timeout = window.setTimeout(() => controller.abort(), 5000);
+    try {
+      const response = await fetchFn(url.toString(), {
+        ...init,
+        signal: controller.signal,
+      });
+      if (!response.ok)
+        throw new Error(`Clara API request failed (${response.status})`);
+      return await response.json();
+    } finally {
+      window.clearTimeout(timeout);
+    }
   };
 
   getBackendAuthenticationUrl = (profile: string, redirect_after: string) => {
     const data = new FormData();
     data.append("webid_or_provider", profile);
     data.append("redirect_after", redirect_after);
-    return this.client.post(`/api/auth/request`, data).then((result) => {
-      return result.data;
-    });
+    return this.request(
+      "/api/auth/request",
+      { method: "POST", body: data },
+      window.fetch,
+    );
   };
 
   alignMidi = (
-    profile: string,
     score: string,
     file: Blob,
     label?: string,
@@ -37,7 +48,6 @@ class Api {
     data.append("file", file);
     data.append("midi_type", "midi");
     data.append("score", score);
-    data.append("profile", profile);
 
     if (label) {
       data.append("label", label);
@@ -47,53 +57,18 @@ class Api {
       data.append("expansion", expansion);
     }
 
-    return this.client.post("/api/align", data).then((result) => {
-      return result.data;
+    return this.request("/api/align", { method: "POST", body: data });
+  };
+
+  addScore = (score: string) => {
+    return this.request("/api/add", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ score }),
     });
   };
 
-  alignWebMidi = (
-    profile: string,
-    score: string,
-    webMidi: string,
-    label?: string,
-  ) => {
-    const data = new FormData();
-
-    const blob = new Blob([webMidi], { type: "application/json" });
-
-    data.append("file", blob);
-    data.append("midi_type", "webmidi");
-    data.append("score", score);
-    data.append("profile", profile);
-    data.append("label", label || createPerformanceLabel());
-
-    return this.client.post("/api/align", data).then((result) => {
-      return result.data;
-    });
-  };
-
-  addScore = (score: string, profile: string) => {
-    const data = {
-      score,
-      profile,
-    };
-    return this.client.post(`/api/add`, data).then((result) => {
-      return result.data;
-    });
-  };
-
-  checkUserPermissions = (profile: string) => {
-    const profileParams = new URLSearchParams({
-      profile,
-    });
-    return this.client
-      .get(`/api/check_user_perms?${profileParams}`)
-      .then((result) => {
-        return result.data;
-      });
+  checkUserPermissions = () => {
+    return this.request("/api/check_user_perms");
   };
 }
-
-const ApiInstance = new Api();
-export default ApiInstance;

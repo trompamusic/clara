@@ -2,7 +2,6 @@ import React from "react";
 import { render, screen, fireEvent, act } from "@testing-library/react";
 import { Midi } from "@tonejs/midi";
 import WebMidiRecorder from "./index";
-import Api from "../../util/api";
 import { createPerformanceLabel } from "../../util/date";
 import {
   WebMidi,
@@ -21,12 +20,11 @@ jest.mock("react-router", () => ({
   useNavigate: () => mockNavigate,
 }));
 
-jest.mock("../../util/api", () => ({
-  __esModule: true,
-  default: { alignMidi: jest.fn() },
+const mockAlignMidi = jest.fn();
+jest.mock("../../util/useClaraApi", () => ({
+  useClaraApi: () => ({ alignMidi: mockAlignMidi }),
 }));
-
-const alignMidi = Api.alignMidi as jest.Mock;
+const alignMidi = mockAlignMidi;
 
 const WEB_ID = "https://example.com/me";
 const SCORE = "https://example.com/score";
@@ -55,7 +53,7 @@ async function blobToBytes(blob: Blob): Promise<Uint8Array> {
 }
 
 async function uploadedMidi(): Promise<Midi> {
-  return new Midi(await blobToBytes(alignMidi.mock.calls[0][2]));
+  return new Midi(await blobToBytes(alignMidi.mock.calls[0][1]));
 }
 
 let input: FakeInput;
@@ -145,7 +143,7 @@ describe("capture and upload", () => {
     send([0x80, 60, 0]);
     await runToUpload();
 
-    expect(alignMidi.mock.calls[0][3]).toBe(
+    expect(alignMidi.mock.calls[0][2]).toBe(
       createPerformanceLabel(new Date(startedAt)),
     );
   });
@@ -356,7 +354,7 @@ describe("performance metadata", () => {
     await flushEffects();
 
     expect(alignMidi).toHaveBeenCalledTimes(1);
-    expect(alignMidi.mock.calls[0][3]).toBe("third attempt");
+    expect(alignMidi.mock.calls[0][2]).toBe("third attempt");
   });
 });
 
@@ -377,7 +375,7 @@ describe("recovered takes", () => {
     fireEvent.click(screen.getByText("Submit Recording"));
     await flushEffects();
 
-    const [, , , label, expansion] = alignMidi.mock.calls[0];
+    const [, , label, expansion] = alignMidi.mock.calls[0];
     expect(label).toBe(createPerformanceLabel(new Date(RECORDED_AT)));
     expect(expansion).toBeUndefined();
   });
@@ -448,7 +446,7 @@ describe("recovery lifecycle", () => {
     fireEvent.click(screen.getByText("Submit Recording"));
     await flushEffects();
     expect(alignMidi).toHaveBeenCalledTimes(2);
-    const retryBytes = await blobToBytes(alignMidi.mock.calls[1][2]);
+    const retryBytes = await blobToBytes(alignMidi.mock.calls[1][1]);
     expect(Array.from(retryBytes)).toEqual(
       Array.from(atob(saved.midiData), (c) => c.charCodeAt(0)),
     );
@@ -673,7 +671,7 @@ describe("file upload", () => {
     );
 
     expect(alignMidi).toHaveBeenCalledTimes(1);
-    const [, , payload, label, expansion] = alignMidi.mock.calls[0];
+    const [, payload, label, expansion] = alignMidi.mock.calls[0];
     expect(payload.name).toBe("take.mid");
     expect(label).toBe(createPerformanceLabel(new Date(now)));
     expect(expansion).toBeUndefined();
@@ -760,7 +758,7 @@ describe("file upload", () => {
 
     fireEvent.click(screen.getByText("Submit Recording"));
     await flushEffects();
-    expect(alignMidi.mock.calls[0][3]).not.toBe("typed for the file");
+    expect(alignMidi.mock.calls[0][2]).not.toBe("typed for the file");
   });
 
   it("keeps the upload active when two drops resolve together", async () => {
