@@ -1,113 +1,65 @@
 declare module "meld-clients-core/lib/actions";
 
+declare module "meld-clients-core/lib/reducers/reducer_graph" {
+  export interface FramedNode {
+    "@id"?: string;
+    "@type"?: string | string[];
+    "@graph"?: FramedNode[];
+    "http://purl.org/ontology/mo/performance_of"?: FramedNode | FramedNode[];
+    "http://purl.org/ontology/mo/published_as"?: { "@id": string };
+    [property: string]: unknown;
+  }
+
+  export function createGraphReducer(options: {
+    computeOutcomesHash: boolean;
+  }): import("redux").Reducer<{
+    graph: FramedNode[];
+    graphDocs: string[];
+    objectives: { "@type": string }[];
+    allObjectivesApplied: boolean;
+    outcomes: FramedNode[];
+  }>;
+}
+
+declare module "meld-clients-core/lib/reducers/reducer_traversalPool" {
+  export interface TraversalParams {
+    numHops?: number;
+    extendObjectPrefix?: string[];
+    ignoreObjectPrefix?: string[];
+  }
+
+  const reducer: import("redux").Reducer<{
+    running: number;
+    pool: Record<string, TraversalParams>;
+  }>;
+  export default reducer;
+}
+
+declare module "meld-clients-core/lib/reducers/reducer_sessionControl" {
+  const reducer: import("redux").Reducer<{
+    fetchFunction: typeof fetch | null;
+  }>;
+  export default reducer;
+}
+
 declare module "meld-clients-core/lib/actions/index" {
-  export function setFetchFunction(fetch: any): {
-    type: string;
-    payload: any;
-  };
+  import type { FramedNode } from "meld-clients-core/lib/reducers/reducer_graph";
+  import type { TraversalParams } from "meld-clients-core/lib/reducers/reducer_traversalPool";
+  import type { AnyAction } from "redux";
+  import type { ThunkAction } from "redux-thunk";
 
-  // Thunk. Idempotent per URL: see state.score.loadStatus.
-  export function fetchScore(url: string, options?: any): any;
-
-  export function scoreNextPageStatic(
+  type Thunk = ThunkAction<void, unknown, unknown, AnyAction>;
+  export function registerTraversal(
     uri: string,
-    currentPage: number,
-    mei: any,
-  ): {
-    type: string;
-    payload: {
-      uri: string;
-      pageNum: number;
-      mei: any;
-    };
-  };
-
-  export function scorePrevPageStatic(
-    uri: string,
-    currentPage: number,
-    mei: any,
-  ): {
-    type: string;
-    payload: {
-      uri: string;
-      pageNum: number;
-      mei: any;
-    };
-  };
-
-  export function postAnnotation(
-    submitUri: string,
-    motivation: string,
-    body: any,
-    target: string,
-    callback: (response: any) => void,
-  ): {
-    type: string;
-    payload: {
-      submitUri: string;
-      motivation: string;
-      body: any;
-      target: string;
-      callback: (response: any) => void;
-    };
-  };
-
-  export function scoreSetOptions(
-    uri: string,
-    options: {
-      scale?: number;
-      adjustPageHeight?: number;
-      pageHeight?: number;
-      pageWidth?: number;
-      footer?: string;
-      unit?: number;
-      [key: string]: any;
-    },
-  ): {
-    type: string;
-    payload: {
-      uri: string;
-      options: any;
-    };
-  };
-}
-
-declare module "meld-clients-core/lib/containers/score" {
-  import { Component } from "react";
-
-  interface ScoreProps {
-    uri: string;
-    key?: string;
-    options?: {
-      scale?: number;
-      adjustPageHeight?: number;
-      pageHeight?: number;
-      pageWidth?: number;
-      footer?: string;
-      unit?: number;
-      [key: string]: any;
-    };
-  }
-
-  class Score extends Component<ScoreProps> {}
-
-  export default Score;
-}
-
-declare module "dragselect" {
-  export interface DragSelectOptions {
-    selectables?: Element[] | NodeListOf<Element>;
-    area?: HTMLElement;
-    selectedClass?: string;
-    onDragStartBegin?: () => void;
-    callback?: (elements: Element[]) => void;
-    [key: string]: any;
-  }
-
-  class DragSelect {
-    constructor(options: DragSelectOptions);
-    stop(): void;
-  }
-
-  export default DragSelect;
+    params: TraversalParams,
+  ): AnyAction;
+  export function traverse(uri: string, params: TraversalParams): Thunk;
+  export function setFetchFunction(fetchFn: typeof fetch): AnyAction;
+  export function setTraversalObjectives(
+    objectives: { "@type": string }[],
+  ): AnyAction;
+  export function checkTraversalObjectives(
+    graph: FramedNode[],
+    objectives: { "@type": string }[],
+  ): Thunk | AnyAction;
 }

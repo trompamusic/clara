@@ -66,3 +66,12 @@ module.exports = function override(config, env) {
 
   return config;
 };
+
+module.exports.jest = (config) => {
+  // MELD publishes ES modules. Let Babel compile those during traversal tests.
+  config.transformIgnorePatterns = [
+    "/node_modules/(?!meld-clients-core/)",
+    "^.+\\.module\\.(css|sass|scss)$",
+  ];
+  return config;
+};

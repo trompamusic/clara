@@ -77,6 +77,7 @@ export default function Perform() {
           expansionOptions={[]}
         />
         <Companion
+          key={`${webId}-${score}`}
           uri={score}
           userPOD={mainContainerUri}
           userProfile={webId!}
