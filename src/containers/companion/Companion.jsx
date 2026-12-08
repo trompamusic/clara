@@ -1,5 +1,4 @@
 import React, { Component } from "react";
-import ReactDOM from "react-dom";
 import PropTypes, { InferProps } from "prop-types";
 
 import { waitForVerovio } from "../../score/waitForVerovio";
@@ -10,6 +9,8 @@ import { loadPerformanceGraph } from "./loadPerformanceGraph";
 import PageLoading from "./PageLoading";
 
 import FeatureVis from "./FeatureVis";
+import { memoLast, time } from "./featureVisData";
+import { measureScorePage } from "../../score/measureScorePage";
 import { MidiPlayer } from "./MidiPlayer";
 import AuthenticatedMediaPlayer from "./AuthenticatedMediaPlayer";
 import {
@@ -51,7 +52,6 @@ export class Companion extends Component {
       instants: [],
       instantsByPerfTime: [],
       instantsByNoteId: [],
-      notesOnPage: [],
       score: null,
       committedPage: null,
       selectedVideo: "",
@@ -134,6 +134,7 @@ export class Companion extends Component {
         if (!signal.aborted) this.failLoad(error);
       });
     document.addEventListener("keydown", this.monitorKeys);
+    window.addEventListener("resize", this.remeasureScorePage);
     this.setState({
       vrvOptions:
         this.state.mode === "featureVis"
@@ -240,7 +241,7 @@ export class Companion extends Component {
     if (!score) return;
     if (
       !["score", "ready"].includes(this.state.load.status) ||
-      this.state.committedPage === score
+      this.state.committedPage?.score === score
     )
       return;
     const svg = this.scoreComponent.current?.querySelector(".score > svg");
@@ -248,12 +249,27 @@ export class Companion extends Component {
       this.failLoad(new Error("Verovio returned no score SVG"));
       return;
     }
+    const committedPage = {
+      score,
+      geometry: measureScorePage(svg),
+    };
     this.setState({
       load: { status: "ready" },
-      committedPage: score,
-      notesOnPage: svg.querySelectorAll(".note"),
-      barlinesOnPage: svg.querySelectorAll(".barLineAttr"),
+      committedPage,
     });
+  };
+
+  remeasureScorePage = () => {
+    const record = this.state.committedPage;
+    const svg = this.scoreComponent.current?.querySelector(".score > svg");
+    if (!record || record.score !== this.state.score || !svg?.isConnected)
+      return;
+    const geometry = measureScorePage(svg);
+    this.setState((state) =>
+      state.committedPage === record
+        ? { committedPage: { ...record, geometry } }
+        : null,
+    );
   };
 
   componentDidUpdate(prevProps, prevState) {
@@ -283,6 +299,7 @@ export class Companion extends Component {
     this.renderer?.dispose();
     this.renderer = null;
     document.removeEventListener("keydown", this.monitorKeys);
+    window.removeEventListener("resize", this.remeasureScorePage);
   }
 
   failLoad = (error) => {
@@ -303,10 +320,9 @@ export class Companion extends Component {
     if (this.state.isPlaying && this.state.currentlyActiveNoteIds.length > 0) {
       return this.state.currentlyActiveNoteIds[0];
     }
-    if (this.state.notesOnPage && this.state.notesOnPage.length > 0) {
-      return this.state.notesOnPage[0].getAttribute("id");
-    }
-    return null;
+    return (
+      Object.keys(this.state.committedPage?.geometry.notes ?? {})[0] ?? null
+    );
   };
 
   setMode = (mode, options) => {
@@ -391,13 +407,9 @@ export class Companion extends Component {
     }
   };
   getInstantBoundingRectElements = () => {
-    // build React elements for the note bounding rectangles based on current DOM
     if (
-      !this.state.score ||
-      this.state.committedPage !== this.state.score ||
-      !this.state.selectedPerformance ||
-      !this.scoreComponent.current ||
-      !this.state.instantsByNoteId
+      this.state.committedPage?.score !== this.state.score ||
+      !this.state.selectedPerformance
     ) {
       return [];
     }
@@ -414,63 +426,35 @@ export class Companion extends Component {
     if (!instantsByNote) {
       return [];
     }
-    const scoreNode = ReactDOM.findDOMNode(this.scoreComponent.current);
-    if (!scoreNode) {
-      return [];
+    const offset = parseFloat(
+      this.state.selectedPerformance[
+        "https://meld.linkedmusic.org/terms/offset"
+      ],
+    );
+    return this.renderInstantBoxes(
+      this.state.committedPage.geometry.notes,
+      instantsByNote,
+      offset,
+    );
+  };
+
+  renderInstantBoxes = memoLast((pageNotes, instantsByNote, offset) => {
+    const groups = new Map();
+    for (const note of Object.values(pageNotes)) {
+      const instant = instantsByNote[note.id];
+      if (!instant) continue;
+      const seconds = time(instant);
+      if (!groups.has(seconds)) groups.set(seconds, []);
+      groups.get(seconds).push(note);
     }
-    const notesOnPagePerInstant = {};
-    // Associate notes on this page with their instant duration (including offset)
-    Array.prototype.forEach.call(this.state.notesOnPage, (noteEl) => {
-      const noteIdAttr = noteEl.getAttribute("id");
-      if (noteIdAttr && noteIdAttr in instantsByNote) {
-        let nDur =
-          instantsByNote[noteIdAttr][
-            "http://purl.org/NET/c4dm/timeline.owl#at"
-          ];
-        nDur =
-          parseFloat(nDur.substr(1, nDur.length - 2)) +
-          parseFloat(
-            this.state.selectedPerformance[
-              "https://meld.linkedmusic.org/terms/offset"
-            ],
-          );
-        if (nDur in notesOnPagePerInstant) {
-          notesOnPagePerInstant[nDur].push(noteEl);
-        } else {
-          notesOnPagePerInstant[nDur] = [noteEl];
-        }
-      }
-    });
-
-    const elements = [];
-
-    // For each instant, figure out the minimal bounding box that contains all its notes
-    Object.keys(notesOnPagePerInstant).forEach((instantKey) => {
-      let boxLeft = 10000;
-      let boxTop = 10000;
-      let boxRight = 0;
-      let boxBottom = 0;
-      let noteId;
-
-      notesOnPagePerInstant[instantKey].forEach((n) => {
-        const boundRect = this.convertCoords(n);
-        // To contain all notes, minimise left/top and maximise right/bottom
-        boxLeft = boundRect.x < boxLeft ? boundRect.x : boxLeft;
-        boxTop = boundRect.y < boxTop ? boundRect.y : boxTop;
-        boxRight = boundRect.x2 > boxRight ? boundRect.x2 : boxRight;
-        boxBottom = boundRect.y2 > boxBottom ? boundRect.y2 : boxBottom;
-        noteId = n.getAttribute("id"); // keep one note id for metadata lookups
-      });
-
-      if (!noteId) {
-        return;
-      }
-
-      const nDurRaw =
-        instantsByNote[noteId]["http://purl.org/NET/c4dm/timeline.owl#at"];
-      const nDurValue = nDurRaw.substr(1, nDurRaw.length - 2);
-      const isDeleted = parseInt(nDurValue) === -1;
-
+    return Array.from(groups, ([seconds, notes]) => {
+      const boxLeft = Math.min(...notes.map((n) => n.x));
+      const boxTop = Math.min(...notes.map((n) => n.y));
+      const boxRight = Math.max(...notes.map((n) => n.x2));
+      const boxBottom = Math.max(...notes.map((n) => n.y2));
+      const noteId = notes[notes.length - 1].id;
+      const instantKey = seconds + offset;
+      const isDeleted = seconds === -1;
       const sharedStyle = {
         position: "absolute",
         left: Math.floor(boxLeft),
@@ -484,17 +468,7 @@ export class Companion extends Component {
           // This is a deleted (unperformed) note; nothing to seek
           return;
         }
-        let nDur =
-          this.state.instantsByNoteId[selectedTimeline][noteId][
-            "http://purl.org/NET/c4dm/timeline.owl#at"
-          ];
-        nDur =
-          parseFloat(nDur.substr(1, nDur.length - 2)) +
-          parseFloat(
-            this.state.selectedPerformance[
-              "https://meld.linkedmusic.org/terms/offset"
-            ],
-          );
+        const nDur = instantKey;
         this.setState({ isPlaying: true });
         this.tick(nDur);
         if (this.player.current) {
@@ -502,7 +476,7 @@ export class Companion extends Component {
         }
         // Reset note velocities display for notes after this instant so they redraw when played
         const notesOnPage = document.querySelectorAll(".note");
-        const thisNote = document.querySelector("#" + noteId);
+        const thisNote = document.getElementById(noteId);
         const noteIndex = Array.prototype.indexOf.call(notesOnPage, thisNote);
         const notesAfterThisOne = Array.prototype.slice.call(
           notesOnPage,
@@ -516,13 +490,13 @@ export class Companion extends Component {
 
       const title = isDeleted
         ? "This note was not sounded during the selected performance"
-        : `time: ${nDurValue} velocity: ${parseFloat(
-            this.state.instantsByNoteId[selectedTimeline][noteId][
+        : `time: ${seconds} velocity: ${parseFloat(
+            instantsByNote[noteId][
               "https://terms.trompamusic.eu/maps#velocity"
             ],
           )}`;
 
-      elements.push(
+      return (
         <div
           key={`conf-${instantKey}-clickable`}
           id={`conf-${instantKey}`}
@@ -534,73 +508,10 @@ export class Companion extends Component {
             zIndex: 1,
           }}
           onClick={handleClick}
-        />,
+        />
       );
     });
-
-    return elements;
-  };
-  // https://stackoverflow.com/questions/26049488/how-to-get-absolute-coordinates-of-object-inside-a-g-group
-  convertCoords = (elem) => {
-    if (
-      !!elem &&
-      document.getElementById(elem.getAttribute("id")) &&
-      elem.style.display !== "none" &&
-      (elem.getBBox().x !== 0 || elem.getBBox().y !== 0)
-    ) {
-      const x = elem.getBBox().x;
-      const width = elem.getBBox().width;
-      const y = elem.getBBox().y;
-      const height = elem.getBBox().height;
-      const offset = elem.closest("svg").parentElement.getBoundingClientRect();
-      const matrix = elem.getScreenCTM();
-      return {
-        x: matrix.a * x + matrix.c * y + matrix.e - offset.left,
-        y: matrix.b * x + matrix.d * y + matrix.f - offset.top,
-        x2: matrix.a * (x + width) + matrix.c * y + matrix.e - offset.left,
-        y2: matrix.b * x + matrix.d * (y + height) + matrix.f - offset.top,
-      };
-    } else {
-      console.warn("Element unavailable on page: ", elem.getAttribute("id"));
-      return { x: 0, y: 0, x2: 0, y2: 0 };
-    }
-  };
-
-  assignClickHandlersToNotes = () => {
-    // check if our score page has updated
-    const selectedTimeline =
-      this.state.selectedPerformance["http://purl.org/ontology/mo/recorded_as"][
-        "http://purl.org/ontology/mo/time"
-      ]["http://purl.org/NET/c4dm/timeline.owl#onTimeLine"]["@id"];
-    const notes = ReactDOM.findDOMNode(
-      this.scoreComponent.current,
-    ).querySelectorAll(".note");
-    Array.prototype.map.call(notes, (n) => {
-      if (
-        n.getAttribute("id") in this.state.instantsByNoteId[selectedTimeline]
-      ) {
-        let nDur =
-          this.state.instantsByNoteId[selectedTimeline][n.getAttribute("id")][
-            "http://purl.org/NET/c4dm/timeline.owl#at"
-          ];
-        nDur =
-          parseFloat(nDur.substr(1, nDur.length - 2)) +
-          parseFloat(
-            this.state.selectedPerformance[
-              "https://meld.linkedmusic.org/terms/offset"
-            ],
-          );
-        n.onclick = (e) => {
-          console.log("On note click, attempting to  seek to: ", nDur);
-          this.tick(nDur);
-          console.log(this.player);
-          if (this.player.current) {
-            this.player.current.seekTo(nDur, "seconds");
-          }
-        };
-      }
-    });
-  };
+  });
 
   render() {
     if (
@@ -625,21 +536,13 @@ export class Companion extends Component {
       }
       let featureVisElement = "";
       if (
-        this.state.score &&
         this.state.mode === "featureVis" &&
-        this.state.committedPage &&
-        this.state.committedPage.appliedOptions === this.state.vrvOptions
+        this.state.committedPage?.score.appliedOptions === vrvOptionsFeatureVis
       ) {
         featureVisElement = (
           <FeatureVis
             key={this.state.currentScore}
             committedPage={this.state.committedPage}
-            notesOnPage={this.state.notesOnPage}
-            barlinesOnPage={this.state.barlinesOnPage}
-            timelinesToVis={Object.keys(this.state.instantsByNoteId)}
-            scoreComponent={this.scoreComponent}
-            convertCoords={this.convertCoords}
-            mode={this.state.mode}
             uri={this.props.uri}
             performedElements={this.state.performedElements}
             performanceErrors={this.state.performanceErrors}

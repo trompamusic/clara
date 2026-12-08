@@ -5,6 +5,9 @@ import { Companion } from "./Companion";
 import { deferred, fakeToolkit, setRuntime } from "../../score/testToolkit";
 import { loadPerformanceGraph } from "./loadPerformanceGraph";
 
+jest.mock("../../score/measureScorePage", () => ({
+  measureScorePage: () => ({ notes: {}, barlines: [], visualOrder: [] }),
+}));
 jest.mock("./FeatureVis", () => () => null);
 jest.mock("./MidiPlayer", () => ({ MidiPlayer: () => null }));
 jest.mock("./AuthenticatedMediaPlayer", () => () => null);
