@@ -2,6 +2,7 @@ import React, { Component } from "react";
 import ReactDOM from "react-dom";
 import PropTypes, { InferProps } from "prop-types";
 
+import { waitForVerovio } from "../../score/waitForVerovio";
 import ClaraScore from "../../score/ClaraScore";
 import PageControls from "../../score/PageControls";
 import { ScoreRenderer } from "../../score/ScoreRenderer";
@@ -123,7 +124,8 @@ export class Companion extends Component {
       signal,
       onProgress: (load) => this.setState({ load }),
     })
-      .then((pageData) => {
+      .then(async (pageData) => {
+        await waitForVerovio();
         if (signal.aborted) return;
         this.loadScorePage(pageData);
       })
