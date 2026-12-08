@@ -1,5 +1,3 @@
-declare module "meld-clients-core/lib/actions";
-
 declare module "meld-clients-core/lib/reducers/reducer_graph" {
   export interface FramedNode {
     "@id"?: string;

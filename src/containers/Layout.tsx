@@ -3,17 +3,13 @@ import React, { useEffect, useState } from "react";
 import { Outlet, useLocation, useNavigate } from "react-router";
 import { Container, Spinner, Row, Col } from "react-bootstrap";
 import { BrowserSolidLdoProvider, useSolidAuth } from "@ldo/solid-react";
-import { bindActionCreators } from "redux";
 import Footer from "./Footer";
-import { useDispatch, useSelector } from "react-redux";
-import { setFetchFunction } from "meld-clients-core/lib/actions";
 
 function LayoutContent() {
-  const { session, fetch, ranInitialAuthCheck } = useSolidAuth();
+  const { ranInitialAuthCheck } = useSolidAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const [routerReady, setRouterReady] = useState(false);
-  const dispatch = useDispatch();
 
   if (location.search === "?reset=true") {
     console.log("Resetting authentication session");
@@ -32,21 +28,6 @@ function LayoutContent() {
     localStorage.removeItem("solidClientAuthn:currentSession");
     console.log("Deleted current session key");
   }
-
-  // We use bindActionCreators to automatically dispatch actions - this is also done in the companion component
-  // by wrapping the class component
-  const boundActions = bindActionCreators({ setFetchFunction }, dispatch);
-  const fetchFunctionInStore = useSelector(
-    (state: any) => state.sessionControl.fetchFunction,
-  );
-
-  // Get ldo/solid-react's logged-in-session and put `fetch` into the Redux state
-  // While waiting for the session to be logged in, we show a loading spinner instead of the app
-  useEffect(() => {
-    if (session.isLoggedIn && fetch) {
-      boundActions.setFetchFunction(fetch);
-    }
-  }, [session.isLoggedIn, fetch, boundActions]);
 
   // Sync React Router with the URL restored by ldo/solid-react.
   // solid-react calls handleIncomingRedirect() and then uses window.history.replaceState
@@ -85,10 +66,7 @@ function LayoutContent() {
   }, [routerReady, navigate]);
 
   // Show loading while authentication is being checked, router is syncing, or while initializing Clara
-  const shouldShowLoading =
-    !ranInitialAuthCheck ||
-    !routerReady ||
-    (session.isLoggedIn && !fetchFunctionInStore);
+  const shouldShowLoading = !ranInitialAuthCheck || !routerReady;
 
   return (
     <>

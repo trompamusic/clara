@@ -23,11 +23,16 @@ export function fakeToolkit() {
   };
 }
 
-export function setRuntime(runtime?: Pick<Window["verovio"], "toolkit">) {
+export function setRuntime(
+  runtime?: Pick<NonNullable<Window["verovio"]>, "toolkit">,
+) {
   Object.defineProperty(window, "verovio", {
     configurable: true,
     writable: true,
-    value: runtime,
+    value: runtime && {
+      ...runtime,
+      module: { _vrvToolkit_constructor: () => 1 },
+    },
   });
 }
 

@@ -1,13 +1,8 @@
 import "./runawayEffects";
 import "./rateLimitFetch";
 
-const verovioModule = window.verovio.module;
+import React from "react";
+import ReactDOM from "react-dom";
+import App from "./containers/App";
 
-// MELD creates toolkits when its modules are imported.
-if (verovioModule._vrvToolkit_constructor) {
-  void import("./bootstrap");
-} else {
-  verovioModule.onRuntimeInitialized = () => {
-    void import("./bootstrap");
-  };
-}
+ReactDOM.render(<App />, document.querySelector(".container"));
