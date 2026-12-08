@@ -20,8 +20,6 @@ import {
   setFetchFunction,
 } from "meld-clients-core/lib/actions/index";
 import {
-  registerClock,
-  tickTimedResource,
 } from "meld-clients-core/lib/actions/index";
 
 import FeatureVis from "./FeatureVis";
@@ -71,7 +69,6 @@ class Companion extends Component {
       selectedVideo: "",
       selectedPerformance: "",
       performanceSelectionCleared: false,
-      lastMediaTick: 0,
       previouslyActive: [],
       currentlyActiveNoteIds: [],
       currentPerfSegment: {},
@@ -605,7 +602,7 @@ class Companion extends Component {
             ],
           );
         this.setState({ isPlaying: true });
-        this.tick(this.state.selectedVideo, nDur);
+        this.tick(nDur);
         if (this.player.current) {
           this.player.current.seekTo(Math.floor(nDur));
         }
@@ -703,7 +700,7 @@ class Companion extends Component {
           );
         n.onclick = (e) => {
           console.log("On note click, attempting to  seek to: ", nDur);
-          this.tick(this.state.selectedVideo, nDur);
+          this.tick(nDur);
           console.log(this.player);
           if (this.player.current) {
             this.player.current.seekTo(Math.floor(nDur));
@@ -978,7 +975,7 @@ class Companion extends Component {
                 onPause={this.handlePlayerPause}
                 progressInterval={10} // Update every 10ms
                 onProgress={(p) => {
-                  this.tick(this.state.selectedVideo, p["playedSeconds"]);
+                  this.tick(p["playedSeconds"]);
                 }}
                 onReady={() => {
                   if (this.state.seekTo && this.player.current) {
@@ -1088,7 +1085,6 @@ class Companion extends Component {
           isPlaying: false,
         },
         () => {
-          this.props.registerClock(selectedVideo);
           if (this.player.current) {
             this.player.current.seekTo(seekTo);
           }
@@ -1138,7 +1134,6 @@ class Companion extends Component {
         "http://purl.org/ontology/mo/available_as"
       ]["@id"];
     const selectedPerformance = selected;
-    this.props.registerClock(selectedVideo);
     let newState = {
       selectedVideo,
       selectedPerformance,
@@ -1297,13 +1292,9 @@ class Companion extends Component {
     return Math.floor(value);
   };
 
-  tick = (id, t) => {
+  tick = (t) => {
     t += this.state.videoOffset;
-    let newState = { lastMediaTick: t }; // keep track of this time tick)
-    // dispatch a "TICK" action
-    // any time-sensitive component subscribes to it,
-    // triggering time-anchored annotations triggered as appropriate
-    this.props.tickTimedResource(id, t);
+    const newState = {};
     if (this.state.selectedPerformance) {
       // find closest corresponding instants (within a window of progressInterval milliseconds) on this timeline
       //FIXME Skolemization bug currently causing two identical times (intervals), one for performance and one for signal. For now, pick the first
@@ -1478,11 +1469,14 @@ class Companion extends Component {
 
       // Only update state if active notes have actually changed to avoid unnecessary re-renders
       // Most playback time is spent on sustained notes or rests where nothing changes
-      const newActiveNoteIds = newState.currentlyActiveNoteIds || [];
+      const newActiveNoteIds = newState.currentlyActiveNoteIds;
       const currentActiveNoteIds = this.state.currentlyActiveNoteIds || [];
       const activeNotesChanged =
-        newActiveNoteIds.length !== currentActiveNoteIds.length ||
-        !newActiveNoteIds.every((id, idx) => id === currentActiveNoteIds[idx]);
+        newActiveNoteIds &&
+        (newActiveNoteIds.length !== currentActiveNoteIds.length ||
+          !newActiveNoteIds.every(
+            (id, idx) => id === currentActiveNoteIds[idx],
+          ));
 
       // Also update if segment changed (happens rarely, when crossing section boundaries)
       const segmentChanged =
@@ -1820,8 +1814,6 @@ const companionInjectedPropTypes = {
   scoreNextPageStatic: PropTypes.func.isRequired,
   scorePrevPageStatic: PropTypes.func.isRequired,
   scorePageToComponentTarget: PropTypes.func.isRequired,
-  registerClock: PropTypes.func.isRequired,
-  tickTimedResource: PropTypes.func.isRequired,
 };
 
 const companionPropTypes = {
@@ -1855,8 +1847,6 @@ function mapDispatchToProps(dispatch) {
       scoreNextPageStatic,
       scorePrevPageStatic,
       scorePageToComponentTarget,
-      registerClock,
-      tickTimedResource,
     },
     dispatch,
   );
