@@ -1,26 +1,13 @@
 import React, { Component } from "react";
 import ReactDOM from "react-dom";
 import PropTypes, { InferProps } from "prop-types";
-import { connect } from "react-redux";
-import { bindActionCreators } from "redux";
 
-import SelectableScore from "../../selectable-score/selectable-score";
-import NextPageButton from "../../selectable-score/next-page-button";
-import PrevPageButton from "../../selectable-score/prev-page-button";
-
-import {
-  traverse,
-  registerTraversal,
-  setTraversalObjectives,
-  checkTraversalObjectives,
-  scoreNextPageStatic,
-  scorePrevPageStatic,
-  scorePageToComponentTarget,
-  fetchScore,
-  setFetchFunction,
-} from "meld-clients-core/lib/actions/index";
-import {
-} from "meld-clients-core/lib/actions/index";
+import { waitForVerovio } from "../../score/waitForVerovio";
+import ClaraScore from "../../score/ClaraScore";
+import PageControls from "../../score/PageControls";
+import { ScoreRenderer } from "../../score/ScoreRenderer";
+import { loadPerformanceGraph } from "./loadPerformanceGraph";
+import PageLoading from "./PageLoading";
 
 import FeatureVis from "./FeatureVis";
 import { MidiPlayer } from "./MidiPlayer";
@@ -53,7 +40,7 @@ const vrvOptionsFeatureVis = {
   svgAdditionalAttribute: ["clef@shape", "clef@line"],
 };
 
-class Companion extends Component {
+export class Companion extends Component {
   /** @type {CompanionProps} */
   props;
   constructor(props) {
@@ -65,9 +52,11 @@ class Companion extends Component {
       instantsByPerfTime: [],
       instantsByNoteId: [],
       notesOnPage: [],
-      barlinesOnPage: [],
+      score: null,
+      committedPage: null,
       selectedVideo: "",
       selectedPerformance: "",
+      performanceLoadError: "",
       performanceSelectionCleared: false,
       previouslyActive: [],
       currentlyActiveNoteIds: [],
@@ -77,8 +66,7 @@ class Companion extends Component {
       seekTo: "",
       videoOffset: 0, // in seconds
       activeWindow: 0.1, // window of notes before current instant considered active, in seconds
-      traversalThreshold: 10, // max parallel traversal threads,
-      loading: true, // flip when traversals are completed
+      load: { status: "traversing", loaded: 0, pending: 1 },
       scoreFollowing: true, // if true, page automatically with playback
       showVelocities: true, // if true, visualise note velocities
       showInsertedDeleted: true, // if true, visualise note insertions and deletions
@@ -88,31 +76,14 @@ class Companion extends Component {
       maxExpectedVel: 110, // guesstimate as to a note played at fortissimo (unit: midi velocity)
       isPlaying: false,
       mode: "pageView", // currently either pageView (portrait style) or featureVis (flattened single-system with visualisation)
-      featureVisPageNum: 0, // guards against race conditions between Vrv score and featureVis svg
-      latestObservedPageNum: 0,
-      observingScore: false, // control behaviour of DOM change observer (to catch Verovio SVG render completions)
-      scoreComponentLoadingStarted: false,
-      scoreComponentLoaded: false, // know when to initially start the DOM observer
+      vrvOptions: vrvOptionsPageView,
       performedElements: {},
       performanceErrors: {},
-      latestScoreUpdateTimestamp: 0,
-      pendingNavigateToNote: null, // note ID to navigate to after mode switch
     };
     this.player = React.createRef();
-    this.featureVis = React.createRef();
     this.scoreComponent = React.createRef();
     this.initialPerformanceAppliedId = "";
     this.featureVisPreferenceAppliedForUri = null;
-  }
-
-  UNSAFE_componentWillMount() {
-    this.props.setTraversalObjectives([
-      { "@type": "http://purl.org/ontology/mo/Performance" },
-      { "@type": "http://www.linkedmusic.org/ontologies/segment/Segment" },
-      { "@type": "http://purl.org/NET/c4dm/timeline.owl#Instant" },
-      { "@type": "http://www.w3.org/ns/oa#Annotation" },
-      { "@type": "http://purl.org/ontology/mo/Score" },
-    ]);
   }
 
   componentDidMount() {
@@ -145,7 +116,23 @@ class Companion extends Component {
         `https://tpl-alignment-test.trompa-solid.upf.edu/public/mei`,
       ];
     }
-    this.props.registerTraversal(this.props.uri, params);
+    this.loadController = new AbortController();
+    const { signal } = this.loadController;
+    loadPerformanceGraph({
+      uri: this.props.uri,
+      params,
+      fetch: this.props.fetch || fetch,
+      signal,
+      onProgress: (load) => this.setState({ load }),
+    })
+      .then(async (pageData) => {
+        await waitForVerovio();
+        if (signal.aborted) return;
+        this.loadScorePage(pageData);
+      })
+      .catch((error) => {
+        if (!signal.aborted) this.failLoad(error);
+      });
     document.addEventListener("keydown", this.monitorKeys);
     this.setState({
       vrvOptions:
@@ -158,7 +145,7 @@ class Companion extends Component {
   isGraphReady = () => {
     const timelineIds = Object.keys(this.state.instantsByNoteId || {});
     return (
-      !this.state.loading &&
+      this.state.load.status === "ready" &&
       this.state.performances.length > 0 &&
       timelineIds.length > 0
     );
@@ -234,41 +221,43 @@ class Companion extends Component {
     }
   };
 
-  handleDOMChangeObserved = () => {
-    if (this.scoreComponent.current) {
-      const pendingNote = this.state.pendingNavigateToNote;
-      this.setState(
-        {
-          observingScore: false,
-          scoreComponentLoaded: true,
-          notesOnPage: ReactDOM.findDOMNode(
-            this.scoreComponent.current,
-          ).querySelectorAll(".note"),
-          barlinesOnPage: ReactDOM.findDOMNode(
-            this.scoreComponent.current,
-          ).querySelectorAll(".barLineAttr"),
-          latestScoreUpdateTimestamp: Date.now(),
-          pendingNavigateToNote: null,
-        },
-        () => {
-          // After mode switch, navigate to the page containing the target note
-          if (
-            pendingNote &&
-            this.state.currentScore &&
-            this.props.score.MEI[this.state.currentScore]
-          ) {
-            this.props.scorePageToComponentTarget(
-              `#${pendingNote}`,
-              this.state.currentScore,
-              this.props.score.MEI[this.state.currentScore],
-            );
-          }
-        },
-      );
+  updateScore = (render, changes = {}) => {
+    if (!this.renderer) return;
+    try {
+      const score = render(this.renderer);
+      if (score) this.setState({ ...changes, score });
+    } catch (error) {
+      this.failLoad(error);
     }
   };
 
+  nextPage = () => this.updateScore((renderer) => renderer.nextPage());
+  prevPage = () => this.updateScore((renderer) => renderer.prevPage());
+  goToNote = (note) => this.updateScore((renderer) => renderer.goToNote(note));
+
+  syncScoreDom = () => {
+    const score = this.state.score;
+    if (!score) return;
+    if (
+      !["score", "ready"].includes(this.state.load.status) ||
+      this.state.committedPage === score
+    )
+      return;
+    const svg = this.scoreComponent.current?.querySelector(".score > svg");
+    if (!svg) {
+      this.failLoad(new Error("Verovio returned no score SVG"));
+      return;
+    }
+    this.setState({
+      load: { status: "ready" },
+      committedPage: score,
+      notesOnPage: svg.querySelectorAll(".note"),
+      barlinesOnPage: svg.querySelectorAll(".barLineAttr"),
+    });
+  };
+
   componentDidUpdate(prevProps, prevState) {
+    this.syncScoreDom();
     if (
       prevProps.uri !== this.props.uri ||
       prevProps.selectedPerformance !== this.props.selectedPerformance
@@ -277,92 +266,35 @@ class Companion extends Component {
     }
     this.applyInitialPerformanceSelection();
     this.applyFeatureVisModePreference();
-    if (
-      !this.state.scoreComponentLoadingStarted &&
-      this.scoreComponent.current
-    ) {
-      let scorepane = ReactDOM.findDOMNode(
-        this.scoreComponent.current,
-      ).querySelector(".scorepane");
-      //  reflect the mode (pageView vs featureVis) onto the scorepane
-      if (scorepane) {
-        // if scorepane has rendered...
-        let modes = ["pageView", "featureVis"];
-        scorepane.classList.remove(...modes);
-        scorepane.classList.add(this.state.mode);
-        // observe the score element for DOM changes
-        this.setState({
-          observingScore: true,
-          scoreComponentLoadingStarted: true,
-        });
-      }
-    }
 
     if (
-      "traversalPool" in prevProps &&
-      Object.keys(this.props.traversalPool.pool).length === 0 &&
-      prevProps.traversalPool.running > 0 &&
-      this.props.traversalPool.running === 0
-    ) {
-      // finished all traversals
-      this.setState({ loading: false }, () => {
-        this.props.checkTraversalObjectives(
-          this.props.graph.graph,
-          this.props.graph.objectives,
-        );
-      });
-    }
-    if ("graph" in prevProps) {
-      // check our traversal objectives if the graph has updated
-      if (
-        !prevProps.graph.allObjectivesApplied &&
-        this.props.graph.allObjectivesApplied
-      ) {
-        // outcomes have changed, need to update our projections!
-        this.processTraversalOutcomes(this.props.graph.outcomes);
-      }
-    }
-    if (
-      "traversalPool" in this.props && // if traversal pool reducer ready
-      Object.keys(this.props.traversalPool.pool).length && // and a traversal is waiting in the pool
-      this.props.traversalPool.running < this.state.traversalThreshold // and we don't have too many
-    ) {
-      // then start another traversal
-      const nextTraversalUri = Object.keys(this.props.traversalPool.pool)[0];
-      const nextTraversalParams =
-        this.props.traversalPool.pool[nextTraversalUri];
-      this.props.traverse(nextTraversalUri, nextTraversalParams);
-    }
-
-    if (
-      "score" in prevProps &&
+      this.state.score &&
       this.state.selectedPerformance &&
-      prevProps.score.latestRenderedPageNum !==
-        this.props.score.latestRenderedPageNum // page flipped while performance selected
+      (prevState.committedPage !== this.state.committedPage ||
+        prevState.selectedPerformance !== this.state.selectedPerformance)
     ) {
       this.highlightDeletedNotes();
-    }
-
-    if (
-      "score" in prevProps &&
-      this.state.selectedPerformance &&
-      prevState.selectedPerformance !== this.state.selectedPerformance
-    ) {
-      // performance has been changed; reassign click handlers
-      //      this.assignClickHandlersToNotes();
-      this.highlightDeletedNotes();
-      this.setState({
-        notesOnPage: ReactDOM.findDOMNode(
-          this.scoreComponent.current,
-        ).querySelectorAll(".note"),
-      });
     }
   }
 
   componentWillUnmount() {
     // clean up...
+    this.loadController.abort();
+    this.renderer?.dispose();
+    this.renderer = null;
     document.removeEventListener("keydown", this.monitorKeys);
   }
+
+  failLoad = (error) => {
+    console.error("Could not load score and performances", error);
+    this.renderer?.dispose();
+    this.renderer = null;
+    this.setState({
+      score: null,
+      committedPage: null,
+      load: { status: "error", error },
+    });
+  };
 
   getTargetNoteForModeSwitch = () => {
     // Determine which note to focus on after mode switch:
@@ -377,56 +309,27 @@ class Companion extends Component {
     return null;
   };
 
-  setModeFeatureVis = () => {
+  setMode = (mode, options) => {
+    if (this.state.mode === mode) return;
     const targetNote = this.getTargetNoteForModeSwitch();
-    this.persistFeatureVisMode("featureVis");
-    this.setState({
-      mode: "featureVis",
-      vrvOptions: vrvOptionsFeatureVis,
-      scoreComponentLoadingStarted: false,
-      scoreComponentLoaded: false,
-      pendingNavigateToNote: targetNote,
+    this.persistFeatureVisMode(mode);
+    this.updateScore((renderer) => renderer.setOptions(options, targetNote), {
+      mode,
+      vrvOptions: options,
     });
   };
 
-  setModePageView = () => {
-    const targetNote = this.getTargetNoteForModeSwitch();
-    this.persistFeatureVisMode("pageView");
-    this.setState({
-      mode: "pageView",
-      vrvOptions: vrvOptionsPageView,
-      scoreComponentLoadingStarted: false,
-      scoreComponentLoaded: false,
-      pendingNavigateToNote: targetNote,
-    });
-  };
+  setModeFeatureVis = () => this.setMode("featureVis", vrvOptionsFeatureVis);
+  setModePageView = () => this.setMode("pageView", vrvOptionsPageView);
 
   monitorKeys = (e) => {
-    console.log("key pressed: ", e);
-    if ("score" in this.props) {
+    if (this.state.score) {
       switch (e.which) {
         case 37: // left arrow
-          if (
-            this.props.score.pageState[this.state.currentScore].currentPage > 1
-          ) {
-            this.props.scorePrevPageStatic(
-              this.state.currentScore,
-              this.props.score.pageState[this.state.currentScore].currentPage,
-              this.props.score.MEI[this.state.currentScore],
-            );
-          }
+          this.prevPage();
           break;
         case 39: // right arrow
-          if (
-            this.props.score.pageState[this.state.currentScore].currentPage <
-            this.props.score.pageState[this.state.currentScore].pageCount
-          ) {
-            this.props.scoreNextPageStatic(
-              this.state.currentScore,
-              this.props.score.pageState[this.state.currentScore].currentPage,
-              this.props.score.MEI[this.state.currentScore],
-            );
-          }
+          this.nextPage();
           break;
         case 70: // 'f'  => "follow"
           if (this.state.selectedPerformance) {
@@ -439,8 +342,6 @@ class Companion extends Component {
         case 86: // 'v'  => "featureVis"
           this.setModeFeatureVis();
           break;
-        default: // other key
-          console.log("Unhandled key pressed: ", e);
       }
     }
   };
@@ -465,9 +366,9 @@ class Companion extends Component {
       );
       const thisTimeline =
         thisTime[0]["http://purl.org/NET/c4dm/timeline.owl#onTimeLine"]["@id"];
-      const deletedNotesInstant = this.state.instantsByPerfTime[
-        thisTimeline
-      ].filter((i) => {
+      const timelineInstants = this.state.instantsByPerfTime[thisTimeline];
+      if (!timelineInstants) return;
+      const deletedNotesInstant = timelineInstants.filter((i) => {
         let dur = i["http://purl.org/NET/c4dm/timeline.owl#at"];
         dur = parseInt(dur.substr(1, dur.length - 2));
         return dur === -1; // all deleted notes "occur" at this instant
@@ -492,6 +393,8 @@ class Companion extends Component {
   getInstantBoundingRectElements = () => {
     // build React elements for the note bounding rectangles based on current DOM
     if (
+      !this.state.score ||
+      this.state.committedPage !== this.state.score ||
       !this.state.selectedPerformance ||
       !this.scoreComponent.current ||
       !this.state.instantsByNoteId
@@ -517,36 +420,27 @@ class Companion extends Component {
     }
     const notesOnPagePerInstant = {};
     // Associate notes on this page with their instant duration (including offset)
-    Array.prototype.forEach.call(
-      scoreNode.querySelectorAll(".note"),
-      (noteEl) => {
-        const noteIdAttr = noteEl.getAttribute("id");
-        if (noteIdAttr && noteIdAttr in instantsByNote) {
-          let nDur =
-            instantsByNote[noteIdAttr][
-              "http://purl.org/NET/c4dm/timeline.owl#at"
-            ];
-          nDur =
-            parseFloat(nDur.substr(1, nDur.length - 2)) +
-            parseFloat(
-              this.state.selectedPerformance[
-                "https://meld.linkedmusic.org/terms/offset"
-              ],
-            );
-          if (nDur in notesOnPagePerInstant) {
-            notesOnPagePerInstant[nDur].push(noteEl);
-          } else {
-            notesOnPagePerInstant[nDur] = [noteEl];
-          }
+    Array.prototype.forEach.call(this.state.notesOnPage, (noteEl) => {
+      const noteIdAttr = noteEl.getAttribute("id");
+      if (noteIdAttr && noteIdAttr in instantsByNote) {
+        let nDur =
+          instantsByNote[noteIdAttr][
+            "http://purl.org/NET/c4dm/timeline.owl#at"
+          ];
+        nDur =
+          parseFloat(nDur.substr(1, nDur.length - 2)) +
+          parseFloat(
+            this.state.selectedPerformance[
+              "https://meld.linkedmusic.org/terms/offset"
+            ],
+          );
+        if (nDur in notesOnPagePerInstant) {
+          notesOnPagePerInstant[nDur].push(noteEl);
+        } else {
+          notesOnPagePerInstant[nDur] = [noteEl];
         }
-      },
-    );
-
-    // FeatureVis renders another SVG; when it's present we nudge overlays to line up
-    const nudgeForFeatureVis =
-      this.featureVis.current &&
-      ReactDOM.findDOMNode(this.featureVis.current) &&
-      ReactDOM.findDOMNode(this.featureVis.current).matches("svg");
+      }
+    });
 
     const elements = [];
 
@@ -632,9 +526,7 @@ class Companion extends Component {
         <div
           key={`conf-${instantKey}-clickable`}
           id={`conf-${instantKey}`}
-          className={`clickableBoundedInstant${
-            nudgeForFeatureVis ? " featureVis" : ""
-          }`}
+          className="clickableBoundedInstant"
           title={title}
           style={{
             ...sharedStyle,
@@ -711,8 +603,16 @@ class Companion extends Component {
   };
 
   render() {
-    if (this.state.loading) {
-      return <div id="wrapper">Loading, please wait</div>;
+    if (
+      ["traversing", "processing", "downloadingScore", "error"].includes(
+        this.state.load.status,
+      )
+    ) {
+      return (
+        <div id="wrapper">
+          <PageLoading load={this.state.load} />
+        </div>
+      );
     } else {
       let currentTimeline = "";
       if (this.state.selectedPerformance) {
@@ -724,121 +624,57 @@ class Companion extends Component {
           ]["@id"] || ""; // FIXME skolemisation bug causing multiple copies of time entity
       }
       let featureVisElement = "";
-      if (this.state.scoreComponentLoaded) {
-        //&& this.state.currentScore in this.props.score.pageState) {
+      if (
+        this.state.score &&
+        this.state.mode === "featureVis" &&
+        this.state.committedPage &&
+        this.state.committedPage.appliedOptions === this.state.vrvOptions
+      ) {
         featureVisElement = (
           <FeatureVis
+            key={this.state.currentScore}
+            committedPage={this.state.committedPage}
+            notesOnPage={this.state.notesOnPage}
+            barlinesOnPage={this.state.barlinesOnPage}
+            timelinesToVis={Object.keys(this.state.instantsByNoteId)}
+            scoreComponent={this.scoreComponent}
+            convertCoords={this.convertCoords}
+            mode={this.state.mode}
             uri={this.props.uri}
             performedElements={this.state.performedElements}
             performanceErrors={this.state.performanceErrors}
-            notesOnPage={this.state.notesOnPage}
-            barlinesOnPage={this.state.barlinesOnPage}
             instantsByNoteId={this.state.instantsByNoteId}
             instantsByPerfTime={this.state.instantsByPerfTime}
-            timelinesToVis={Object.keys(this.state.instantsByNoteId)}
             currentTimeline={currentTimeline}
             currentlyActiveNoteIds={this.state.currentlyActiveNoteIds}
             seekToInstant={this.seekToInstant}
-            scoreComponent={this.scoreComponent}
-            convertCoords={this.convertCoords}
-            latestScoreUpdateTimestamp={this.state.latestScoreUpdateTimestamp}
-            mode={this.state.mode}
-            ref={this.featureVis}
             ensureArray={this.ensureArray}
             width={1400}
           />
         );
       }
 
-      let pageControlsWrapper = "";
-      if (
-        "pageState" in this.props.score &&
-        this.state.currentScore &&
-        this.state.currentScore in this.props.score.pageState
-      ) {
-        pageControlsWrapper = (
-          <div
-            id="pageControlsWrapper"
-            className={`${this.state.mode} ${
-              this.state.scoreFollowing ? "following" : ""
-            }`.trim()}
-          >
-            {!this.state.scoreFollowing &&
-            this.props.score.pageState[this.state.currentScore].currentPage >
-              1 ? (
-              <PrevPageButton
-                buttonContent={
-                  <img src="/static/prev.svg" alt="Previous page" />
-                }
-                uri={this.state.currentScore}
-              />
-            ) : (
-              <div />
-            )}
-
-            {this.props.score.pageState[this.state.currentScore].pageCount >
-            0 ? (
-              <span id="pageNum">
-                Page{" "}
-                {
-                  this.props.score.pageState[this.state.currentScore]
-                    .currentPage
-                }{" "}
-                /{" "}
-                {this.props.score.pageState[this.state.currentScore].pageCount}
-              </span>
-            ) : (
-              <span id="pageNum" />
-            )}
-
-            {!this.state.scoreFollowing &&
-            this.props.score.pageState[this.state.currentScore].currentPage <
-              this.props.score.pageState[this.state.currentScore].pageCount ? (
-              <NextPageButton
-                buttonContent={<img src="/static/next.svg" alt="Next page" />}
-                uri={this.state.currentScore}
-              />
-            ) : (
-              <div />
-            )}
-          </div>
-        );
-      }
-      let currentScore = (
+      const pageControlsWrapper = this.state.currentScore ? (
+        <PageControls
+          currentPage={this.state.score.currentPage}
+          pageCount={this.state.score.pageCount}
+          nextPage={this.nextPage}
+          prevPage={this.prevPage}
+          following={this.state.scoreFollowing}
+          mode={this.state.mode}
+        />
+      ) : null;
+      const currentScore = this.state.currentScore ? (
+        <div ref={this.scoreComponent} id="scoreSelectionArea">
+          <ClaraScore
+            svg={this.state.score.svg}
+            uri={this.state.currentScore}
+            mode={this.state.mode}
+          />
+        </div>
+      ) : (
         <div className="loadingMsg">Loading, please wait...</div>
       );
-      // Only mount the score once meld has finished loading it. Score's own
-      // mount-time fetchScore then hits the cached MEI (no network request)
-      // and renders with this.state.vrvOptions straight away.
-      const scoreLoadStatus =
-        this.state.currentScore &&
-        this.props.score.loadStatus[this.state.currentScore];
-      if (scoreLoadStatus && scoreLoadStatus.status === "loaded") {
-        currentScore = (
-          <div ref={this.scoreComponent} id="scoreSelectionArea">
-            <SelectableScore
-              uri={this.state.currentScore}
-              key={`${this.state.currentScore}:${this.state.mode}`}
-              vrvOptions={this.state.vrvOptions}
-              selectorString=""
-              selectionArea="#scoreSelectionArea"
-              onSelectionChange={() => {}}
-              // The SVG is already in the state when Score first renders, so
-              // there is no DOM mutation to trigger onScoreUpdate for the
-              // initial load; onScoreReady covers that case.
-              onScoreReady={this.handleDOMChangeObserved}
-              onScoreUpdate={this.handleDOMChangeObserved}
-            />
-          </div>
-        );
-      } else if (scoreLoadStatus && scoreLoadStatus.status === "failed") {
-        currentScore = (
-          <div className="loadingMsg">
-            Could not load the score ({this.state.currentScore}):{" "}
-            {scoreLoadStatus.error}. Reload the page to retry.
-          </div>
-        );
-      }
 
       const selectedPerformanceId =
         this.state.selectedPerformance && this.state.selectedPerformance["@id"];
@@ -849,148 +685,183 @@ class Companion extends Component {
           : "placeholder";
 
       return (
-        <div id="wrapper">
-          {featureVisElement}
-          <div id="instantBoundingBoxes">
-            {this.getInstantBoundingRectElements()}
-          </div>
-          {currentScore}
-          {pageControlsWrapper}
-          <div id="selectWrapper">
-            <select
-              name="segmentSelect"
-              onChange={this.handleSegmentSelected}
-              ref="segmentSelect"
-            >
-              <option value="none">Select a segment...</option>
-              {this.state.segments.map((seg) => {
-                return (
-                  <option key={seg["@id"]} value={seg["@id"]}>
-                    {seg["http://www.w3.org/2000/01/rdf-schema#label"] ||
-                      seg["@id"].substr(seg["@id"].lastIndexOf("#") + 1)}
-                  </option>
-                );
-              })}
-            </select>
-            <select
-              name="perfSelect"
-              value={performanceSelectValue}
-              onChange={(e) => this.handlePerformanceSelected(e.target.value)}
-            >
-              <option value="placeholder" disabled>
-                Select a rendition...
-              </option>
-              <option value="none">-- None --</option>
-              {this.state.performances
-                .sort((a, b) =>
-                  a["http://www.w3.org/2000/01/rdf-schema#label"].localeCompare(
-                    b["http://www.w3.org/2000/01/rdf-schema#label"],
-                  ),
-                )
-                .map((perf) => {
+        <div id="wrapper" className="position-relative">
+          {this.state.load.status !== "ready" && (
+            <PageLoading load={this.state.load} />
+          )}
+          <div
+            aria-hidden={this.state.load.status !== "ready" || undefined}
+            style={
+              this.state.load.status !== "ready"
+                ? {
+                    opacity: 0,
+                    visibility: "hidden",
+                    position: "absolute",
+                    width: "100%",
+                    pointerEvents: "none",
+                  }
+                : undefined
+            }
+          >
+            {featureVisElement}
+            <div id="instantBoundingBoxes">
+              {this.getInstantBoundingRectElements()}
+            </div>
+            {currentScore}
+            {pageControlsWrapper}
+            <div id="selectWrapper">
+              {this.state.performanceLoadError && (
+                <div role="alert" className="alert alert-warning">
+                  {this.state.performanceLoadError}
+                </div>
+              )}
+              <select
+                name="segmentSelect"
+                disabled={!this.state.score}
+                onChange={this.handleSegmentSelected}
+                ref="segmentSelect"
+              >
+                <option value="none">Select a segment...</option>
+                {this.state.segments.map((seg) => {
                   return (
-                    <option key={perf["@id"]} value={perf["@id"]}>
-                      {perf["http://www.w3.org/2000/01/rdf-schema#label"]}
+                    <option key={seg["@id"]} value={seg["@id"]}>
+                      {seg["http://www.w3.org/2000/01/rdf-schema#label"] ||
+                        seg["@id"].substr(seg["@id"].lastIndexOf("#") + 1)}
                     </option>
                   );
                 })}
-            </select>
-            &nbsp;
-            <span>
-              {this.state.performances.length &&
-              this.state.selectedPerformance ? (
-                <span>
-                  <span id="scoreFollowToggle">
-                    <input
-                      id="controlAutomaticPageTurning"
-                      type="checkbox"
-                      checked={this.state.scoreFollowing}
-                      onChange={() => {
-                        this.setState({
-                          scoreFollowing: !this.state.scoreFollowing,
-                        });
-                      }}
-                    />
-                    &nbsp;
-                    <label htmlFor="controlAutomaticPageTurning">
-                      Automatic page turning
-                    </label>
-                  </span>
-                  &nbsp;
-                  <span id="modeToggle">
-                    <input
-                      type="checkbox"
-                      id="controlFeatureVisualisation"
-                      ref="modeToggle"
-                      checked={this.state.mode === "featureVis"}
-                      onChange={() => {
-                        if (this.state.mode === "featureVis") {
-                          this.setModePageView();
-                        } else {
-                          this.setModeFeatureVis();
-                        }
-                      }}
-                    />
-                    &nbsp;
-                    <label htmlFor="controlFeatureVisualisation">
-                      Feature visualisation
-                    </label>
-                  </span>
-                </span>
-              ) : (
-                <span />
-              )}
-            </span>
-            {this.state.selectedPerformance ? (
-              <div id="currentPerformanceLabel">
-                Current performance:{" "}
-                <strong>
-                  {
-                    this.state.selectedPerformance[
+              </select>
+              <select
+                name="perfSelect"
+                value={performanceSelectValue}
+                onChange={(e) => this.handlePerformanceSelected(e.target.value)}
+              >
+                <option value="placeholder" disabled>
+                  Select a rendition...
+                </option>
+                <option value="none">-- None --</option>
+                {this.state.performances
+                  .sort((a, b) =>
+                    a[
                       "http://www.w3.org/2000/01/rdf-schema#label"
-                    ]
-                  }
-                </strong>
-                {!this.props.demo && (
-                  <button
-                    className="delete"
-                    onClick={() => this.deleteSelectedPerformance()}
-                  >
-                    Delete performance
-                  </button>
-                )}
-              </div>
-            ) : (
-              <div />
-            )}
-          </div>
-          <div className="videoWrapper">
-            {this.state.selectedVideo && (
-              <AuthenticatedMediaPlayer
-                src={this.state.selectedVideo}
-                demo={!!this.props.demo}
-                fetchFn={this.props.fetch}
-                playing={this.state.isPlaying}
-                onPlay={this.handlePlayerPlay}
-                onPause={this.handlePlayerPause}
-                progressInterval={50}
-                onProgress={(p) => {
-                  this.tick(p["playedSeconds"]);
-                }}
-                onReady={() => {
-                  if (Number.isFinite(this.state.seekTo) && this.player.current) {
-                    console.log(
-                      "Render loop onReady: seeking to ",
-                      this.state.seekTo,
+                    ].localeCompare(
+                      b["http://www.w3.org/2000/01/rdf-schema#label"],
+                    ),
+                  )
+                  .map((perf) => {
+                    const available = this.isPerformanceAvailable(perf);
+                    return (
+                      <option
+                        key={perf["@id"]}
+                        value={perf["@id"]}
+                        disabled={!available}
+                      >
+                        {perf["http://www.w3.org/2000/01/rdf-schema#label"]}
+                        {available ? "" : " — unavailable"}
+                      </option>
                     );
-                    this.player.current.seekTo(this.state.seekTo, "seconds");
-                    this.setState({ seekTo: "" });
-                  }
-                }}
-                playerRef={this.player}
-                audioOnly={!this.props.demo}
-              />
-            )}
+                  })}
+              </select>
+              &nbsp;
+              <span>
+                {this.state.performances.length &&
+                this.state.selectedPerformance ? (
+                  <span>
+                    <span id="scoreFollowToggle">
+                      <input
+                        id="controlAutomaticPageTurning"
+                        type="checkbox"
+                        checked={this.state.scoreFollowing}
+                        onChange={() => {
+                          this.setState({
+                            scoreFollowing: !this.state.scoreFollowing,
+                          });
+                        }}
+                      />
+                      &nbsp;
+                      <label htmlFor="controlAutomaticPageTurning">
+                        Automatic page turning
+                      </label>
+                    </span>
+                    &nbsp;
+                    <span id="modeToggle">
+                      <input
+                        type="checkbox"
+                        id="controlFeatureVisualisation"
+                        ref="modeToggle"
+                        checked={this.state.mode === "featureVis"}
+                        onChange={() => {
+                          if (this.state.mode === "featureVis") {
+                            this.setModePageView();
+                          } else {
+                            this.setModeFeatureVis();
+                          }
+                        }}
+                      />
+                      &nbsp;
+                      <label htmlFor="controlFeatureVisualisation">
+                        Feature visualisation
+                      </label>
+                    </span>
+                  </span>
+                ) : (
+                  <span />
+                )}
+              </span>
+              {this.state.selectedPerformance ? (
+                <div id="currentPerformanceLabel">
+                  Current performance:{" "}
+                  <strong>
+                    {
+                      this.state.selectedPerformance[
+                        "http://www.w3.org/2000/01/rdf-schema#label"
+                      ]
+                    }
+                  </strong>
+                  {!this.props.demo && (
+                    <button
+                      className="delete"
+                      onClick={() => this.deleteSelectedPerformance()}
+                    >
+                      Delete performance
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <div />
+              )}
+            </div>
+            <div className="videoWrapper">
+              {this.state.selectedVideo && (
+                <AuthenticatedMediaPlayer
+                  src={this.state.selectedVideo}
+                  demo={!!this.props.demo}
+                  fetchFn={this.props.fetch}
+                  playing={this.state.isPlaying}
+                  onPlay={this.handlePlayerPlay}
+                  onPause={this.handlePlayerPause}
+                  progressInterval={50}
+                  onProgress={(p) => {
+                    this.tick(p["playedSeconds"]);
+                  }}
+                  onReady={() => {
+                    if (
+                      Number.isFinite(this.state.seekTo) &&
+                      this.player.current
+                    ) {
+                      console.log(
+                        "Render loop onReady: seeking to ",
+                        this.state.seekTo,
+                      );
+                      this.player.current.seekTo(this.state.seekTo, "seconds");
+                      this.setState({ seekTo: "" });
+                    }
+                  }}
+                  playerRef={this.player}
+                  audioOnly={!this.props.demo}
+                />
+              )}
+            </div>
           </div>
         </div>
       );
@@ -998,18 +869,16 @@ class Companion extends Component {
   }
 
   handleSegmentSelected = (e) => {
+    if (!this.state.score) return;
     const selected = this.state.segments.filter((seg) => {
       return seg["@id"] === e.target.value;
     });
+    if (!selected.length) return;
     const target =
       selected[0]["http://purl.org/vocab/frbr/core#embodiment"][
         "http://www.w3.org/2000/01/rdf-schema#member"
       ]["@id"];
-    this.props.scorePageToComponentTarget(
-      target,
-      this.state.currentScore,
-      this.props.score.MEI[this.state.currentScore],
-    );
+    this.goToNote(target);
     // if a video is selected, jump to the beginning of this segment in its performance timeline
     if (this.state.selectedPerformance) {
       const timelineSegment = this.findInstantToSeekTo(selected[0]);
@@ -1093,6 +962,22 @@ class Companion extends Component {
     }
   };
 
+  isPerformanceAvailable = (performance) => {
+    const signal = this.ensureArray(
+      performance["http://purl.org/ontology/mo/recorded_as"],
+    )[0];
+    const time = this.ensureArray(
+      signal?.["http://purl.org/ontology/mo/time"],
+    )[0];
+    const timeline = this.ensureArray(
+      time?.["http://purl.org/NET/c4dm/timeline.owl#onTimeLine"],
+    )[0]?.["@id"];
+    return Boolean(
+      this.state.instantsByPerfTime[timeline]?.length &&
+        this.state.instantsByNoteId[timeline],
+    );
+  };
+
   handlePerformanceSelected = (perfId, options = {}) => {
     const { notifyParent = true } = options;
     console.log("Rendition selected: ", perfId);
@@ -1107,6 +992,7 @@ class Companion extends Component {
       this.setState(
         {
           selectedPerformance: "",
+          performanceLoadError: "",
           selectedVideo: "",
           seekTo: "",
           performanceSelectionCleared: true,
@@ -1129,6 +1015,14 @@ class Companion extends Component {
       console.warn("Unable to locate performance", perfId);
       return;
     }
+    if (!this.isPerformanceAvailable(selected)) {
+      const message =
+        "This rendition’s timeline couldn’t be loaded. Try reloading the page later.";
+      if (this.state.performanceLoadError !== message) {
+        this.setState({ performanceLoadError: message });
+      }
+      return;
+    }
     const selectedVideo =
       selected["http://purl.org/ontology/mo/recorded_as"][
         "http://purl.org/ontology/mo/available_as"
@@ -1137,6 +1031,7 @@ class Companion extends Component {
     let newState = {
       selectedVideo,
       selectedPerformance,
+      performanceLoadError: "",
       performanceSelectionCleared: false,
       isPlaying: false,
     };
@@ -1171,41 +1066,13 @@ class Companion extends Component {
     const initialPerformanceId = this.props.selectedPerformance;
     if (
       !initialPerformanceId ||
-      !this.isGraphReady() ||
       this.initialPerformanceAppliedId === initialPerformanceId
     ) {
       return;
     }
-    const timelineIds = Object.keys(this.state.instantsByNoteId || {});
-
     const matchingPerformance =
       this.findPerformanceByIdentifier(initialPerformanceId);
-    if (!matchingPerformance) {
-      return;
-    }
-
-    const performances =
-      this.ensureArray(
-        matchingPerformance["http://purl.org/ontology/mo/recorded_as"],
-      ) || [];
-    const matchingTimeline = performances
-      .map((signal) =>
-        this.ensureArray(signal["http://purl.org/ontology/mo/time"]),
-      )
-      .flat()
-      .map((instant) =>
-        this.ensureArray(
-          instant["http://purl.org/NET/c4dm/timeline.owl#onTimeLine"],
-        ),
-      )
-      .flat()
-      .map((timeline) => timeline && timeline["@id"])
-      .find((id) => id && timelineIds.includes(id));
-
-    if (!matchingTimeline) {
-      return;
-    }
-
+    if (!matchingPerformance) return;
     this.initialPerformanceAppliedId = initialPerformanceId;
     this.handlePerformanceSelected(matchingPerformance["@id"], {
       notifyParent: false,
@@ -1237,32 +1104,30 @@ class Companion extends Component {
       thisTime[0]["http://purl.org/NET/c4dm/timeline.owl#onTimeLine"]["@id"];
     // find the time instant on the selected performance's timeline that corresponds to the
     // selected segment
-    const timelineSegment = this.props.graph.outcomes[2]["@graph"].filter(
-      (i) => {
-        if (
-          !("http://purl.org/NET/c4dm/timeline.owl#onTimeLine" in i) ||
-          i["http://purl.org/NET/c4dm/timeline.owl#onTimeLine"]["@id"] !==
-            selectedTimeline
-        ) {
-          return false;
-        }
-        let segNotes = [];
-        // do any of our instant's note embodiments match one of the segment's note embodiments?
-        segNotes = segment["http://purl.org/vocab/frbr/core#embodiment"][
-          "https://meld.linkedmusic.org/terms/notes"
-        ].filter((segNote) => {
-          // ensure array (in chords, one timeline instance maps to multiple note instances)
-          const embodiments = this.ensureArray(
-            i["http://purl.org/vocab/frbr/core#embodimentOf"],
-          );
-          const embodimentFound = embodiments.filter((e) => {
-            return e["@id"] === segNote["@id"];
-          });
-          return embodimentFound.length; // true if we found a matching embodiment
+    const timelineSegment = this.state.instants.filter((i) => {
+      if (
+        !("http://purl.org/NET/c4dm/timeline.owl#onTimeLine" in i) ||
+        i["http://purl.org/NET/c4dm/timeline.owl#onTimeLine"]["@id"] !==
+          selectedTimeline
+      ) {
+        return false;
+      }
+      let segNotes = [];
+      // do any of our instant's note embodiments match one of the segment's note embodiments?
+      segNotes = segment["http://purl.org/vocab/frbr/core#embodiment"][
+        "https://meld.linkedmusic.org/terms/notes"
+      ].filter((segNote) => {
+        // ensure array (in chords, one timeline instance maps to multiple note instances)
+        const embodiments = this.ensureArray(
+          i["http://purl.org/vocab/frbr/core#embodimentOf"],
+        );
+        const embodimentFound = embodiments.filter((e) => {
+          return e["@id"] === segNote["@id"];
         });
-        return segNotes.length; // true if we found a matching instance
-      },
-    );
+        return embodimentFound.length; // true if we found a matching embodiment
+      });
+      return segNotes.length; // true if we found a matching instance
+    });
     // returned them in chronological order
     const sorted = timelineSegment.sort((a, b) => {
       let aDur = a["http://purl.org/NET/c4dm/timeline.owl#at"];
@@ -1396,13 +1261,9 @@ class Companion extends Component {
         if (noteToFlipTo && closestInstantIx > 0) {
           // a note wasn't on this page -- if we are score-following, flip to its page
           // (the closestInstantIx > 0 check is to avoid flipping to first page each time we swap performance)
-          if (this.state.scoreFollowing) {
+          if (this.state.score && this.state.scoreFollowing) {
             console.log("Asking Score to flip to: ", noteToFlipTo);
-            this.props.scorePageToComponentTarget(
-              noteToFlipTo["@id"],
-              this.state.currentScore,
-              this.props.score.MEI[this.state.currentScore],
-            );
+            this.goToNote(noteToFlipTo["@id"]);
           }
         } else if (currentNoteElement) {
           // check whether we're in a new section segment
@@ -1430,12 +1291,7 @@ class Companion extends Component {
           ) {
             // we've entered a new section (segment)
             //find the corresponding segment in our outcomes
-            let segments;
-            if ("@graph" in this.props.graph.outcomes[1]) {
-              segments = this.props.graph.outcomes[1]["@graph"];
-            } else {
-              segments = [this.props.graph.outcomes[1]];
-            }
+            const segments = this.state.segments;
             const newSeg = segments.filter((s) => {
               return (
                 s["@id"].substr(s["@id"].lastIndexOf("#") + 1) === sectionId
@@ -1505,291 +1361,190 @@ class Companion extends Component {
     return Array.isArray(val) ? val : [val];
   };
 
-  withPlainFetch = (fn) => {
-    const authFetch = this.props.fetchFunction;
-    try {
-      this.props.setFetchFunction(null);
-      fn();
-    } finally {
-      this.props.setFetchFunction(authFetch);
-    }
-  };
-
-  processTraversalOutcomes = (outcomes) => {
-    console.log("PROCESSING OUTCOMES: ", outcomes);
-    let segments = [];
-    let performances = [];
-    let instants = [];
+  loadScorePage = ({
+    segments,
+    instants,
+    annotations,
+    performances,
+    currentScore,
+    mei,
+  }) => {
     let instantsByPerfTime = {};
     let instantsByNoteId = {};
     let performedElements = {};
     let performanceErrors = {};
-    if (
-      outcomes.length === 5 &&
-      //typeof outcomes[0] !== 'undefined' &&
-      typeof outcomes[1] !== "undefined" &&
-      typeof outcomes[2] !== "undefined" &&
-      typeof outcomes[3] !== "undefined"
-    ) {
+    segments.sort((a, b) => {
+      return (
+        parseInt(a["https://meld.linkedmusic.org/terms/order"]) -
+        parseInt(b["https://meld.linkedmusic.org/terms/order"])
+      );
+    });
+    console.log("Sorted segments: ", segments);
+    instants.forEach((outcome) => {
+      const embodiments = Array.isArray(
+        outcome["http://purl.org/vocab/frbr/core#embodimentOf"],
+      )
+        ? outcome["http://purl.org/vocab/frbr/core#embodimentOf"]
+        : [outcome["http://purl.org/vocab/frbr/core#embodimentOf"]];
+      // instants per PerfTime
       if (
-        typeof outcomes[0] !== "undefined" &&
-        Object.keys(outcomes[0]).length
+        outcome["http://purl.org/NET/c4dm/timeline.owl#onTimeLine"]["@id"] in
+        instantsByPerfTime
       ) {
-        if ("@graph" in outcomes[0]) {
-          outcomes[0]["@graph"].forEach((outcome) => {
-            performances.push(outcome);
-          });
+        instantsByPerfTime[
+          outcome["http://purl.org/NET/c4dm/timeline.owl#onTimeLine"]["@id"]
+        ].push(outcome);
+      } else {
+        instantsByPerfTime[
+          outcome["http://purl.org/NET/c4dm/timeline.owl#onTimeLine"]["@id"]
+        ] = [outcome];
+      }
+      // instants per NoteId
+      embodiments.forEach((e) => {
+        const eId = e["@id"].substr(e["@id"].lastIndexOf("#") + 1);
+        if (
+          outcome["http://purl.org/NET/c4dm/timeline.owl#onTimeLine"]["@id"] in
+          instantsByNoteId
+        ) {
+          instantsByNoteId[
+            outcome["http://purl.org/NET/c4dm/timeline.owl#onTimeLine"]["@id"]
+          ][eId] = outcome;
         } else {
-          performances.push(outcomes[0]);
+          instantsByNoteId[
+            outcome["http://purl.org/NET/c4dm/timeline.owl#onTimeLine"]["@id"]
+          ] = { [eId]: outcome };
+        }
+      });
+      // performance errors:
+      // * deleted (omitted) notes exist in the MEI but were not performed;
+      // they have a score time (MEI embodiment) but not a performed time
+      // instead, the alignment process gives them a fake performed time of -1.
+      if (
+        this.ensureArray(
+          outcome["http://purl.org/NET/c4dm/timeline.owl#at"],
+        )[0] === "P-1S"
+      ) {
+        // this timeline has one or more deleted / omitted notes!
+        if (
+          outcome["http://purl.org/NET/c4dm/timeline.owl#onTimeLine"]["@id"] in
+          performanceErrors
+        ) {
+          performanceErrors[
+            outcome["http://purl.org/NET/c4dm/timeline.owl#onTimeLine"]["@id"]
+          ].deleted = outcome["http://purl.org/vocab/frbr/core#embodimentOf"];
+        } else {
+          performanceErrors[
+            outcome["http://purl.org/NET/c4dm/timeline.owl#onTimeLine"]["@id"]
+          ] = {
+            deleted: outcome["http://purl.org/vocab/frbr/core#embodimentOf"],
+          };
         }
       }
-      if ("@graph" in outcomes[1]) {
-        outcomes[1]["@graph"].forEach((outcome) => {
-          segments.push(outcome);
-        });
+      // * inserted notes do not exist in the MEI, but *were* performed;
+      // they have a performed time but not a score time (MEI embodiment)
+      // instead, the alignment process gives them an embodiment representing the note played, like:
+      // "https://terms.trompamusic.eu/maps#inserted_G4"
+      let inserted = this.ensureArray(
+        outcome["http://purl.org/vocab/frbr/core#embodimentOf"],
+      ).filter((embodiment) =>
+        embodiment["@id"].startsWith(
+          "https://terms.trompamusic.eu/maps#inserted",
+        ),
+      );
+      if (inserted.length) {
+        // this timeline has one or more inserted notes!
+        if (
+          outcome["http://purl.org/NET/c4dm/timeline.owl#onTimeLine"]["@id"] in
+          performanceErrors
+        ) {
+          if (
+            "inserted" in
+            performanceErrors[
+              outcome["http://purl.org/NET/c4dm/timeline.owl#onTimeLine"]["@id"]
+            ]
+          ) {
+            performanceErrors[
+              outcome["http://purl.org/NET/c4dm/timeline.owl#onTimeLine"]["@id"]
+            ].inserted.push(outcome);
+          } else {
+            performanceErrors[
+              outcome["http://purl.org/NET/c4dm/timeline.owl#onTimeLine"]["@id"]
+            ].inserted = [outcome];
+          }
+        } else {
+          performanceErrors[
+            outcome["http://purl.org/NET/c4dm/timeline.owl#onTimeLine"]["@id"]
+          ] = {
+            inserted: [outcome],
+          };
+        }
       }
-      segments = segments.sort((a, b) => {
+    });
+    // filter annotations to only those which are oa#describing (i.e., describing dynamics)
+    // TODO: consider a custom TROMPA motivation to be more restrictive here
+    annotations
+      .filter((outcome) => {
+        if (
+          "http://www.w3.org/ns/oa#motivatedBy" in outcome &&
+          outcome["http://www.w3.org/ns/oa#motivatedBy"]["@id"] ===
+            "http://www.w3.org/ns/oa#describing"
+        ) {
+          return true;
+        } else return false;
+      })
+      .forEach((outcome) => {
+        // the annotation target's source is the MEI element
+        // and its scope is the performance timeline.
+        // Build a look-up table of:
+        // { mei-element: { timeline: velocityVal } }
+        let target = outcome["http://www.w3.org/ns/oa#hasTarget"];
+        let targetMEI =
+          target["http://www.w3.org/ns/oa#hasSource"]["@id"].split("#")[1];
+        let targetScope = target["http://www.w3.org/ns/oa#hasScope"]["@id"];
+        // FIXME The velocity value should hang off the annotation, not off the target
+        let velocity = outcome["http://www.w3.org/ns/oa#bodyValue"];
+        if (targetMEI in performedElements) {
+          performedElements[targetMEI][targetScope] = velocity;
+        } else {
+          performedElements[targetMEI] = { [targetScope]: velocity };
+        }
+      });
+    Object.keys(instantsByPerfTime).forEach((tl) => {
+      // order the instances along each timeline
+      instantsByPerfTime[tl] = instantsByPerfTime[tl].sort((a, b) => {
+        let aDur = a["http://purl.org/NET/c4dm/timeline.owl#at"];
+        let bDur = b["http://purl.org/NET/c4dm/timeline.owl#at"];
         return (
-          parseInt(a["https://meld.linkedmusic.org/terms/order"]) -
-          parseInt(b["https://meld.linkedmusic.org/terms/order"])
+          parseFloat(aDur.substr(1, aDur.length - 2)) -
+          parseFloat(bDur.substr(1, bDur.length - 2))
         );
       });
-      console.log("Sorted segments: ", segments);
-      if ("@graph" in outcomes[2]) {
-        outcomes[2]["@graph"].forEach((outcome) => {
-          instants.push(outcome);
-          const embodiments = Array.isArray(
-            outcome["http://purl.org/vocab/frbr/core#embodimentOf"],
-          )
-            ? outcome["http://purl.org/vocab/frbr/core#embodimentOf"]
-            : [outcome["http://purl.org/vocab/frbr/core#embodimentOf"]];
-          // instants per PerfTime
-          if (
-            outcome["http://purl.org/NET/c4dm/timeline.owl#onTimeLine"][
-              "@id"
-            ] in instantsByPerfTime
-          ) {
-            instantsByPerfTime[
-              outcome["http://purl.org/NET/c4dm/timeline.owl#onTimeLine"]["@id"]
-            ].push(outcome);
-          } else {
-            instantsByPerfTime[
-              outcome["http://purl.org/NET/c4dm/timeline.owl#onTimeLine"]["@id"]
-            ] = [outcome];
-          }
-          // instants per NoteId
-          embodiments.forEach((e) => {
-            const eId = e["@id"].substr(e["@id"].lastIndexOf("#") + 1);
-            if (
-              outcome["http://purl.org/NET/c4dm/timeline.owl#onTimeLine"][
-                "@id"
-              ] in instantsByNoteId
-            ) {
-              instantsByNoteId[
-                outcome["http://purl.org/NET/c4dm/timeline.owl#onTimeLine"][
-                  "@id"
-                ]
-              ][eId] = outcome;
-            } else {
-              instantsByNoteId[
-                outcome["http://purl.org/NET/c4dm/timeline.owl#onTimeLine"][
-                  "@id"
-                ]
-              ] = { [eId]: outcome };
-            }
-          });
-          // performance errors:
-          // * deleted (omitted) notes exist in the MEI but were not performed;
-          // they have a score time (MEI embodiment) but not a performed time
-          // instead, the alignment process gives them a fake performed time of -1.
-          if (
-            this.ensureArray(
-              outcome["http://purl.org/NET/c4dm/timeline.owl#at"],
-            )[0] === "P-1S"
-          ) {
-            // this timeline has one or more deleted / omitted notes!
-            if (
-              outcome["http://purl.org/NET/c4dm/timeline.owl#onTimeLine"][
-                "@id"
-              ] in performanceErrors
-            ) {
-              performanceErrors[
-                outcome["http://purl.org/NET/c4dm/timeline.owl#onTimeLine"][
-                  "@id"
-                ]
-              ].deleted =
-                outcome["http://purl.org/vocab/frbr/core#embodimentOf"];
-            } else {
-              performanceErrors[
-                outcome["http://purl.org/NET/c4dm/timeline.owl#onTimeLine"][
-                  "@id"
-                ]
-              ] = {
-                deleted:
-                  outcome["http://purl.org/vocab/frbr/core#embodimentOf"],
-              };
-            }
-          }
-          // * inserted notes do not exist in the MEI, but *were* performed;
-          // they have a performed time but not a score time (MEI embodiment)
-          // instead, the alignment process gives them an embodiment representing the note played, like:
-          // "https://terms.trompamusic.eu/maps#inserted_G4"
-          let inserted = this.ensureArray(
-            outcome["http://purl.org/vocab/frbr/core#embodimentOf"],
-          ).filter((embodiment) =>
-            embodiment["@id"].startsWith(
-              "https://terms.trompamusic.eu/maps#inserted",
-            ),
-          );
-          if (inserted.length) {
-            // this timeline has one or more inserted notes!
-            if (
-              outcome["http://purl.org/NET/c4dm/timeline.owl#onTimeLine"][
-                "@id"
-              ] in performanceErrors
-            ) {
-              if (
-                "inserted" in
-                performanceErrors[
-                  outcome["http://purl.org/NET/c4dm/timeline.owl#onTimeLine"][
-                    "@id"
-                  ]
-                ]
-              ) {
-                performanceErrors[
-                  outcome["http://purl.org/NET/c4dm/timeline.owl#onTimeLine"][
-                    "@id"
-                  ]
-                ].inserted.push(outcome);
-              } else {
-                performanceErrors[
-                  outcome["http://purl.org/NET/c4dm/timeline.owl#onTimeLine"][
-                    "@id"
-                  ]
-                ].inserted = [outcome];
-              }
-            } else {
-              performanceErrors[
-                outcome["http://purl.org/NET/c4dm/timeline.owl#onTimeLine"][
-                  "@id"
-                ]
-              ] = {
-                inserted: [outcome],
-              };
-            }
-          }
-        });
-      }
-      // filter annotations to only those which are oa#describing (i.e., describing dynamics)
-      // TODO: consider a custom TROMPA motivation to be more restrictive here
-      if ("@graph" in outcomes[3]) {
-        outcomes[3]["@graph"]
-          .filter((outcome) => {
-            if (
-              "http://www.w3.org/ns/oa#motivatedBy" in outcome &&
-              outcome["http://www.w3.org/ns/oa#motivatedBy"]["@id"] ===
-                "http://www.w3.org/ns/oa#describing"
-            ) {
-              return true;
-            } else return false;
-          })
-          .forEach((outcome) => {
-            // the annotation target's source is the MEI element
-            // and its scope is the performance timeline.
-            // Build a look-up table of:
-            // { mei-element: { timeline: velocityVal } }
-            let target = outcome["http://www.w3.org/ns/oa#hasTarget"];
-            let targetMEI =
-              target["http://www.w3.org/ns/oa#hasSource"]["@id"].split("#")[1];
-            let targetScope = target["http://www.w3.org/ns/oa#hasScope"]["@id"];
-            // FIXME The velocity value should hang off the annotation, not off the target
-            let velocity = outcome["http://www.w3.org/ns/oa#bodyValue"];
-            if (targetMEI in performedElements) {
-              performedElements[targetMEI][targetScope] = velocity;
-            } else {
-              performedElements[targetMEI] = { [targetScope]: velocity };
-            }
-          });
-      }
-      Object.keys(instantsByPerfTime).forEach((tl) => {
-        // order the instances along each timeline
-        instantsByPerfTime[tl] = instantsByPerfTime[tl].sort((a, b) => {
-          let aDur = a["http://purl.org/NET/c4dm/timeline.owl#at"];
-          let bDur = b["http://purl.org/NET/c4dm/timeline.owl#at"];
-          return (
-            parseFloat(aDur.substr(1, aDur.length - 2)) -
-            parseFloat(bDur.substr(1, bDur.length - 2))
-          );
-        });
-      });
-      // set our MEI score based on the first performance
-      // TODO this assumes all performances are of the same score - check that assumption;
-      // to support multi-score, need to set state on every performance selection
-      if (performances.length) {
-        console.log("Performances:", performances);
-        const currentPerformance = this.ensureArray(
-          performances[0]["http://purl.org/ontology/mo/performance_of"],
-        )[0];
-        console.log("Current performance: ", currentPerformance);
-        if ("http://purl.org/ontology/mo/published_as" in currentPerformance) {
-          const currentScore =
-            currentPerformance["http://purl.org/ontology/mo/published_as"][
-              "@id"
-            ];
-          this.withPlainFetch(() =>
-            this.props.fetchScore(currentScore, this.state.vrvOptions),
-          ); // register it with reducer to obtain page count, etc
-          this.setState({
-            performances,
-            segments,
-            instants,
-            instantsByPerfTime,
-            instantsByNoteId,
-            currentScore,
-            performedElements,
-            performanceErrors,
-          });
-        }
-      } else if (Object.keys(outcomes[4]).length) {
-        let currentScore;
-        if ("@graph" in outcomes[4]) {
-          currentScore =
-            outcomes[4]["@graph"][0][
-              "http://purl.org/ontology/mo/published_as"
-            ]["@id"];
-        } else {
-          currentScore =
-            outcomes[4]["http://purl.org/ontology/mo/published_as"]["@id"];
-        }
-        this.withPlainFetch(() =>
-          this.props.fetchScore(currentScore, this.state.vrvOptions),
-        ); // register it with reducer to obtain page count, etc
-        // there are no performances -- force pageView mode and disable scorefollowing
-        this.setState({
-          segments,
-          currentScore,
-          mode: "pageView",
-          scoreFollowing: false,
-        });
-      }
-    }
+    });
+    const options = performances.length
+      ? this.state.vrvOptions
+      : vrvOptionsPageView;
+    this.renderer = new ScoreRenderer();
+    const score = this.renderer.load(mei, options);
+    this.setState({
+      score,
+      performances,
+      segments,
+      instants,
+      instantsByPerfTime,
+      instantsByNoteId,
+      performedElements,
+      performanceErrors,
+      currentScore,
+      load: { status: "score" },
+      ...(!performances.length && {
+        mode: "pageView",
+        vrvOptions: options,
+        scoreFollowing: false,
+      }),
+    });
   };
 }
 
-// PropTypes documentation:
-// - score: Redux state from score reducer
-//   - score.MEI: Record<string, string> - Map of score URIs to MEI data
-//   - score.pageState: Record<string, {currentPage: number, pageCount: number, currentOptions?: any}> - Map of score URIs to page state
-//   - score.latestRenderedPageNum: number - Latest page number that has been rendered
-// - graph: Redux state from graph reducer
-//   - graph.graph: Array - Array of graph nodes
-//   - graph.objectives: Array - Array of traversal objectives
-//   - graph.outcomes: Array - Array of traversal outcomes (indexed: 0=performances, 1=segments, 2=instants, 3=annotations, 4=scores)
-//   - graph.allObjectivesApplied: boolean - Whether all traversal objectives have been applied
-// - traversalPool: Redux state from traversalPool reducer
-//   - traversalPool.running: number - Number of currently running traversals
-//   - traversalPool.pool: Record<string, any> - Map of traversal URIs to their parameters
-//   - traversalPool.graphDocs: Array<string> - Array of graph document URIs
 const companionOwnPropTypes = {
   uri: PropTypes.string.isRequired,
   userPOD: PropTypes.string,
@@ -1800,65 +1555,7 @@ const companionOwnPropTypes = {
   demo: PropTypes.bool,
 };
 
-const companionInjectedPropTypes = {
-  score: PropTypes.object.isRequired,
-  graph: PropTypes.object.isRequired,
-  traversalPool: PropTypes.object.isRequired,
-  fetchFunction: PropTypes.func,
-  fetchScore: PropTypes.func.isRequired,
-  setFetchFunction: PropTypes.func.isRequired,
-  traverse: PropTypes.func.isRequired,
-  registerTraversal: PropTypes.func.isRequired,
-  setTraversalObjectives: PropTypes.func.isRequired,
-  checkTraversalObjectives: PropTypes.func.isRequired,
-  scoreNextPageStatic: PropTypes.func.isRequired,
-  scorePrevPageStatic: PropTypes.func.isRequired,
-  scorePageToComponentTarget: PropTypes.func.isRequired,
-};
+/** @typedef {InferProps<typeof companionOwnPropTypes>} CompanionProps */
+Companion.propTypes = companionOwnPropTypes;
 
-const companionPropTypes = {
-  ...companionOwnPropTypes,
-  ...companionInjectedPropTypes,
-};
-
-/** @typedef {InferProps<typeof companionPropTypes>} CompanionProps */
-/** @typedef {InferProps<typeof companionOwnPropTypes>} CompanionOwnProps */
-
-Companion.propTypes = companionPropTypes;
-
-function mapStateToProps({ score, graph, traversalPool, sessionControl }) {
-  return {
-    score,
-    graph,
-    traversalPool,
-    fetchFunction: sessionControl.fetchFunction,
-  };
-}
-
-function mapDispatchToProps(dispatch) {
-  return bindActionCreators(
-    {
-      fetchScore,
-      setFetchFunction,
-      traverse,
-      registerTraversal,
-      setTraversalObjectives,
-      checkTraversalObjectives,
-      scoreNextPageStatic,
-      scorePrevPageStatic,
-      scorePageToComponentTarget,
-    },
-    dispatch,
-  );
-}
-
-const ConnectedCompanion = connect(mapStateToProps, mapDispatchToProps, false, {
-  forwardRef: true,
-})(Companion);
-
-const CompanionComponent =
-  /** @type {import("react").ComponentType<CompanionOwnProps>} */ (
-    ConnectedCompanion
-  );
-
-export default CompanionComponent;
+export default Companion;

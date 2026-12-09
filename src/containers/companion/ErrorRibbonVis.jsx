@@ -26,11 +26,10 @@ export default class ErrorRibbonVis extends Component {
   }
 
   componentDidUpdate(prevProps) {
-    // Trigger on page flip (latestScoreUpdateTimestamp changes)
+    // Trigger on page flip
     // or on initial data load (instantsByScoretimeLastModified becomes available)
     if (
-      prevProps.latestScoreUpdateTimestamp !==
-        this.props.latestScoreUpdateTimestamp ||
+      prevProps.notesOnPage !== this.props.notesOnPage ||
       prevProps.instantsByScoretimeLastModified !==
         this.props.instantsByScoretimeLastModified
     ) {

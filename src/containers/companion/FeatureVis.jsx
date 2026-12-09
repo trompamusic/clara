@@ -1,6 +1,4 @@
 import React, { Component } from "react";
-import { connect } from "react-redux";
-import { bindActionCreators } from "redux";
 import TempoCurveVis from "./TempoCurveVis";
 import ErrorRibbonVis from "./ErrorRibbonVis";
 import DynamicsVis from "./DynamicsVis";
@@ -11,7 +9,7 @@ import {
   writeFeatureVisPrefs,
 } from "./featureVisPreferences";
 
-class FeatureVis extends Component {
+export default class FeatureVis extends Component {
   constructor(props) {
     super(props);
     this.state = {
@@ -49,7 +47,7 @@ class FeatureVis extends Component {
     // Get handles for note elements on current (i.e., first) page...
     this.setNoteElementsByNoteId();
     // Calculate Verovio timemap, i.e. the score times
-    this.setState({ timemap: this.props.score.vrvTk.renderToTimemap() }, () => {
+    this.setState({ timemap: this.props.committedPage.timemap }, () => {
       let timemapByNoteId = {};
       // generate "inverted" timemap (by note onset)
       this.state.timemap
@@ -73,7 +71,7 @@ class FeatureVis extends Component {
             });
         });
       // map staff IDs to staff numbers
-      const mei = this.props.score.vrvTk.getMEI();
+      const mei = this.props.committedPage.mei;
       const meiDoc = new DOMParser().parseFromString(mei, "text/xml");
       const staffElements = Array.from(meiDoc.getElementsByTagName("staff"));
       const layerElements = Array.from(meiDoc.getElementsByTagName("layer"));
@@ -118,8 +116,7 @@ class FeatureVis extends Component {
   componentDidUpdate(prevProps) {
     //if(prevProps.notesOnPage[0] !== this.props.notesOnPage[0]
     if (
-      prevProps.latestScoreUpdateTimestamp <
-      this.props.latestScoreUpdateTimestamp
+      prevProps.notesOnPage !== this.props.notesOnPage
     ) {
       // page changed, set handles for note elements on new page
       this.setNoteElementsByNoteId();
@@ -552,7 +549,6 @@ class FeatureVis extends Component {
             performanceErrors={this.props.performanceErrors}
             timemapByNoteId={this.state.timemapByNoteId}
             timemap={this.state.timemap}
-            latestScoreUpdateTimestamp={this.props.latestScoreUpdateTimestamp}
             scoreComponent={this.props.scoreComponent}
             makeRect={this.makeRect}
             makeLine={this.makeLine}
@@ -689,15 +685,3 @@ class FeatureVis extends Component {
     );
   };
 }
-
-function mapStateToProps({ score }) {
-  return { score };
-}
-
-function mapDispatchToProps(dispatch) {
-  return bindActionCreators({}, dispatch);
-}
-
-export default connect(mapStateToProps, mapDispatchToProps, false, {
-  forwardRef: true,
-})(FeatureVis);
