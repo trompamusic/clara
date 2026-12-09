@@ -11,7 +11,7 @@ import {
   useScoreList,
 } from "../util/clara";
 import { useAuthentication } from "../util/hooks";
-import Api from "../util/api";
+import { useClaraApi } from "../util/useClaraApi";
 
 import _scores from "../scores.json";
 const scores = _scores as ScoreOption[];
@@ -103,6 +103,7 @@ function ScoreListItem({ score }: { score: string }) {
  * A list of options where a user can choose which score to perform
  */
 export default function ScoreSelector() {
+  const api = useClaraApi();
   const [userUrl, setUserUrl] = useState("");
   const [message, setMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -130,14 +131,14 @@ export default function ScoreSelector() {
           setIsSubmitting(false);
           return;
         }
-        const data = await Api.addScore(url, webId);
+        const data = await api.addScore(url);
         navigate(`/addwait?task=${data.task_id}`);
       } catch (e) {
         setMessage("Error adding score. Please try again.");
         setIsSubmitting(false);
       }
     },
-    [isAuthenticated, webId, navigate, mappedScores],
+    [api, isAuthenticated, webId, navigate, mappedScores],
   );
 
   return (

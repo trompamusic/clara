@@ -1,7 +1,7 @@
 // Add a new score
 import { useSearchParams } from "react-router-dom";
 import React, { useEffect, useState } from "react";
-import Api from "../util/api";
+import { useClaraApi } from "../util/useClaraApi";
 import useSWR from "swr";
 import { useNavigate } from "react-router";
 
@@ -11,7 +11,7 @@ import { useNavigate } from "react-router";
  * If the status task reports an error, show it and stop waiting.
  */
 export default function AddWait() {
-  const fetcher = (url: string) => Api.swrQuery(url);
+  const api = useClaraApi();
   const [error, setError] = useState<string | null>(null);
 
   const [searchParams] = useSearchParams();
@@ -20,7 +20,7 @@ export default function AddWait() {
 
   const { data, error: queryError } = useSWR(
     task && !error ? `/api/add/status?task=${task}` : null,
-    fetcher,
+    api.request,
     { refreshInterval: 1000 },
   );
 

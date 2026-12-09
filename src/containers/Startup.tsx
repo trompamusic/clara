@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useCallback } from "react";
-import Api from "../util/api";
-import { useNavigate, useLocation } from "react-router";
+import { useClaraApi } from "../util/useClaraApi";
+import { useLocation } from "react-router";
 import { useAuthentication } from "../util/hooks";
 import { useClaraContainer } from "../util/hooks";
 
@@ -11,11 +11,11 @@ import { useClaraContainer } from "../util/hooks";
  * Once these steps are done, show the interface to select a score to perform
  */
 export default function Startup() {
+  const api = useClaraApi();
   const [checkingPermission, setCheckingPermission] = useState(true);
   const [permissionError, setPermissionError] = useState(false);
   const [authUrl, setAuthUrl] = useState<string>();
   const { isAuthenticated, isLoading, webId } = useAuthentication();
-  const navigate = useNavigate();
   const location = useLocation();
 
   const { isLoading: claraLoading, error: claraError } = useClaraContainer();
@@ -23,12 +23,12 @@ export default function Startup() {
   const setupUser = useCallback(async () => {
     try {
       // Check permissions first
-      const permissionData = await Api.checkUserPermissions(webId || "");
+      const permissionData = await api.checkUserPermissions();
 
       if (permissionData.has_permission === false) {
         // No permission, get auth URL
         const currentPath = `${location.pathname}${location.search}` || "/";
-        const authData = await Api.getBackendAuthenticationUrl(
+        const authData = await api.getBackendAuthenticationUrl(
           webId || "",
           currentPath,
         );
@@ -44,7 +44,7 @@ export default function Startup() {
       setPermissionError(true);
       setCheckingPermission(false);
     }
-  }, [webId, navigate, location.pathname, location.search]);
+  }, [api, webId, location.pathname, location.search]);
 
   useEffect(() => {
     // Only proceed if the user is authenticated (logged in and auth check completed)
