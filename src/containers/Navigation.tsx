@@ -86,8 +86,8 @@ export default function Navigation() {
   const webIdResource = useResource(session.webId);
   const profile = useSubject(SolidProfileShapeType, session.webId);
 
-  const logOutAndRedirectHome = () => {
-    logout();
+  const logOutAndRedirectHome = async () => {
+    await logout();
     window.open("/", "_self");
   };
 
