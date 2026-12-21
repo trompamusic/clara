@@ -66,18 +66,11 @@ export default function Perform() {
   }
 
   if (mainContainerUri && score) {
+    // Reset both the in-progress take and the score view when the user or score changes.
     return (
-      <div>
-        {/* Keyed by the same pair the recorder's storage key is built from:
-            it holds an in-progress take, which must never survive into a
-            different score or a different user. */}
-        <WebMidiRecorder
-          key={`${webId}-${score}`}
-          score={score}
-          expansionOptions={[]}
-        />
+      <div key={`${webId}-${score}`}>
+        <WebMidiRecorder score={score} expansionOptions={[]} />
         <Companion
-          key={`${webId}-${score}`}
           uri={score}
           userPOD={mainContainerUri}
           userProfile={webId!}
