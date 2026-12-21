@@ -27,6 +27,8 @@ in trompa-align to configure this. Once you have a URL, put it in the `.env` fil
 
 ### Dependencies
 
-This application currently requires Node 18 to run. Don't run with a newer version, it might not work.
+Use Node.js 22.24.0 with its bundled npm 10.9.9. If you use nvm, run
+`nvm install` in this directory to select the version in `.nvmrc`.
+Run `npm ci` to install the locked dependencies, then `npm start`.
 
 ## Production deployment
