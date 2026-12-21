@@ -15,14 +15,20 @@ jest.mock("./MidiPlayer", () => ({ MidiPlayer: () => null }));
 jest.mock("./loadPerformanceGraph", () => ({
   loadPerformanceGraph: jest.fn(),
 }));
+const mockSeekTo = jest.fn();
 jest.mock("./AuthenticatedMediaPlayer", () => {
+  const { useImperativeHandle } =
+    jest.requireActual<typeof import("react")>("react");
   return function Player({
     src,
     onProgress,
+    playerRef,
   }: {
     src: string;
     onProgress: (progress: { playedSeconds: number }) => void;
+    playerRef: React.Ref<{ seekTo: typeof mockSeekTo }>;
   }) {
+    useImperativeHandle(playerRef, () => ({ seekTo: mockSeekTo }));
     return (
       <audio
         aria-label="Recording"
@@ -164,6 +170,21 @@ test("a rest leaves the last played chord highlighted", async () => {
   expect(view.container.querySelectorAll(".note.active")).toHaveLength(2);
   fireEvent.timeUpdate(audio, { target: { currentTime: 3 } });
   expect(view.container.querySelectorAll(".note.active")).toHaveLength(2);
+});
+
+test("one click target covers both chord notes and seeks once with the recording offset", async () => {
+  openScore("&performance=Practice");
+  await screen.findByLabelText("Recording");
+  const chord = screen.getByTitle(/time: 1\.5 /);
+  expect(chord).toHaveStyle({
+    left: "10px",
+    top: "20px",
+    width: "8px",
+    height: "20px",
+  });
+  fireEvent.click(chord);
+  expect(mockSeekTo).toHaveBeenCalledTimes(1);
+  expect(mockSeekTo).toHaveBeenCalledWith(1.75, "seconds");
 });
 
 test("switching recordings clears omitted notes from the previous performance", async () => {
