@@ -61,7 +61,7 @@
     "events": "^3.3.0",
     "html-midi-player": "^1.5.0",
     "http-proxy-middleware": "^3.0.3",
-    "meld-clients-core": "oerc-music/meld-clients-core#abde6ccaba06cde92a3fd1e5e698c8a7808eb975",
+    "meld-clients-core": "oerc-music/meld-clients-core#84695d3f63aa51c5379de5cc85b0add18ed671d1",
     "midimessage": "^1.0.5",
     "process": "^0.11.10",
     "prop-types": "^15.8.1",
