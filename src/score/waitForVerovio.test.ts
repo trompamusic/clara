@@ -6,8 +6,15 @@ test("overlapping visits wait for the same Verovio initialization", async () => 
     configurable: true,
     value: { module },
   });
-  const first = waitForVerovio();
-  expect(waitForVerovio()).toBe(first);
-  module.onRuntimeInitialized();
-  await first;
+  try {
+    const ready = jest.fn();
+    const first = waitForVerovio().then(ready);
+    const second = waitForVerovio().then(ready);
+    await Promise.resolve();
+    expect(ready).not.toHaveBeenCalled();
+    module.onRuntimeInitialized();
+    await Promise.all([first, second]);
+  } finally {
+    Reflect.deleteProperty(window, "verovio");
+  }
 });

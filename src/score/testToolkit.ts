@@ -13,7 +13,9 @@ export function fakeToolkit() {
       (page: number) =>
         `<svg data-page="${page}" data-layout="${options.breaks || "encoded"}"><g class="note" id="note-${page}"/></svg>`,
     ),
-    getPageWithElement: jest.fn((id: string) => (id === "absent" ? 0 : 2)),
+    getPageWithElement: jest.fn((id: string): number =>
+      id === "absent" ? 0 : 2,
+    ),
     getMEI: jest.fn(
       () =>
         '<mei><staff xml:id="staff-1" n="1"><layer xml:id="layer-1" n="1"><note xml:id="note-1" pname="c" oct="4"/></layer></staff></mei>',

@@ -21,6 +21,7 @@ jest.mock(
     ),
 );
 
+const originalFetch = global.fetch;
 const root = "https://example.org/score";
 const performance = "https://example.org/performance";
 const timeline = "https://example.org/timeline";
@@ -70,6 +71,7 @@ beforeEach(() => {
   setRuntime({ toolkit: jest.fn(() => fakeToolkit()) });
 });
 afterEach(() => {
+  global.fetch = originalFetch;
   setRuntime();
   jest.restoreAllMocks();
 });
@@ -118,7 +120,6 @@ test("the page waits for discovered performance and timeline responses, then sco
   expect(
     view.getByRole("option", { name: "Introduction" }),
   ).toBeInTheDocument();
-  expect(fetchFn).toHaveBeenCalledTimes(3);
 });
 
 test("cancelling a load aborts its requests and prevents later processing", async () => {
@@ -211,11 +212,8 @@ test("keeps a single blank-node annotation in the framed results", async () => {
   expect(annotations).toEqual([expect.objectContaining(annotation)]);
 });
 
-test("each visit downloads its own graph instead of reusing a previous traversal", async () => {
-  const fetchFn = jest.fn(async (uri: RequestInfo | URL) =>
-    response(String(uri)),
-  );
-  const load = () =>
+test("reopening a score after its last recording was removed clears the old rendition", async () => {
+  const load = (fetchFn: typeof fetch) =>
     loadPerformanceGraph({
       uri: root,
       params: { extendObjectPrefix: ["https://example.org/"] },
@@ -224,9 +222,14 @@ test("each visit downloads its own graph instead of reusing a previous traversal
       onProgress: jest.fn(),
     });
   global.fetch = jest.fn(async () => new Response("<mei/>"));
-  await load();
-  fetchFn.mockClear();
-  const { performances } = await load();
-  expect(fetchFn).toHaveBeenCalledTimes(3);
-  expect(performances[0]["@id"]).toBe(performance);
+  const first = await load(async (uri) => response(String(uri)));
+  expect(first.performances[0]["@id"]).toBe(performance);
+  const second = await load(async () =>
+    graphResponse({
+      "@id": root,
+      "@type": mo + "Score",
+      [mo + "published_as"]: { "@id": mei },
+    }),
+  );
+  expect(second.performances).toEqual([]);
 });

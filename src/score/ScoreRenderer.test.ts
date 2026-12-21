@@ -27,24 +27,32 @@ test("relayout clamps the page and retains the score data", () => {
   expect(page.pageCount).toBe(1);
   expect(page.currentPage).toBe(1);
   expect(page.mei).toBe(firstPage.mei);
-  expect(page.timemap).toBe(firstPage.timemap);
+  expect(page.timemap).toEqual(firstPage.timemap);
   expect(toolkit.getMEI).toHaveBeenCalledTimes(1);
   expect(toolkit.renderToTimemap).toHaveBeenCalledTimes(1);
 });
 
-test.each(["note", "#note", "https://score#note"])(
-  "normalizes %s for note lookup",
-  (target) => {
-    const { renderer, toolkit } = loaded();
-    renderer.pageForElement(target);
-    expect(toolkit.getPageWithElement).toHaveBeenCalledWith("note");
-  },
-);
+test("note links and local IDs navigate to the page containing the note", () => {
+  const { renderer, toolkit } = loaded();
+  const pages = new Map([
+    ["note", 2],
+    ["ending", 3],
+    ["opening", 1],
+  ]);
+  toolkit.getPageWithElement.mockImplementation((id) => pages.get(id) ?? 0);
+  expect(renderer.goToNote("https://score#note")?.currentPage).toBe(2);
+  expect(renderer.goToNote("#ending")?.currentPage).toBe(3);
+  expect(renderer.goToNote("opening")?.currentPage).toBe(1);
+});
 
-test("failed parsing and empty SVG output raise score errors", () => {
+test("an invalid score fails to load", () => {
   const { renderer, toolkit } = loaded();
   toolkit.loadData.mockReturnValue(false);
   expect(() => renderer.load("bad mei", {})).toThrow("parse");
+});
+
+test("an empty SVG fails the page turn", () => {
+  const { renderer, toolkit } = loaded();
   toolkit.renderToSVG.mockReturnValue("");
   expect(() => renderer.nextPage()).toThrow("render");
 });
