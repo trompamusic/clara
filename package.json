@@ -86,6 +86,7 @@
   },
   "overrides": {
     "@magenta/music": {
+      "protobufjs": "^6.11.6",
       "tone": "~14.7.58"
     }
   },
